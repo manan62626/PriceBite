@@ -1,0 +1,70 @@
+import 'dart:convert';
+import '../logic/dine_out_calculator.dart';
+import 'dine_out_quote.dart';
+
+/// Represents a saved dine-out price comparison stored on the user's device.
+class SavedDineOutComparison {
+  final String id;
+  final String restaurantName;
+  final double totalBill;
+  final double notEligibleAmount;
+  final DateTime createdAt;
+  final List<DineOutQuote> quotes;
+
+  const SavedDineOutComparison({
+    required this.id,
+    required this.restaurantName,
+    required this.totalBill,
+    required this.notEligibleAmount,
+    required this.createdAt,
+    required this.quotes,
+  });
+
+  /// Evaluates and returns the calculation result for this saved comparison.
+  DineOutComparisonResult get evaluation {
+    return DineOutCalculator.evaluate(
+      restaurantName: restaurantName,
+      totalBill: totalBill,
+      notEligibleAmount: notEligibleAmount,
+      quotes: quotes,
+    );
+  }
+
+  /// The winning platform breakdown.
+  DineOutBreakdown? get winnerBreakdown => evaluation.winner;
+
+  /// Maximum savings vs paying the restaurant directly.
+  double get maxSavingsVsBill => evaluation.maxSavingsVsBill;
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'restaurantName': restaurantName,
+      'totalBill': totalBill,
+      'notEligibleAmount': notEligibleAmount,
+      'createdAt': createdAt.toIso8601String(),
+      'quotes': quotes.map((q) => q.toMap()).toList(),
+    };
+  }
+
+  factory SavedDineOutComparison.fromMap(Map<String, dynamic> map) {
+    return SavedDineOutComparison(
+      id: map['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      restaurantName: map['restaurantName'] as String? ?? 'Restaurant',
+      totalBill: (map['totalBill'] as num?)?.toDouble() ?? 0.0,
+      notEligibleAmount: (map['notEligibleAmount'] as num?)?.toDouble() ?? 0.0,
+      createdAt: map['createdAt'] != null
+          ? DateTime.tryParse(map['createdAt'] as String) ?? DateTime.now()
+          : DateTime.now(),
+      quotes: (map['quotes'] as List<dynamic>?)
+              ?.map((item) => DineOutQuote.fromMap(item as Map<String, dynamic>))
+              .toList() ??
+          [],
+    );
+  }
+
+  String toJson() => json.encode(toMap());
+
+  factory SavedDineOutComparison.fromJson(String source) =>
+      SavedDineOutComparison.fromMap(json.decode(source) as Map<String, dynamic>);
+}
