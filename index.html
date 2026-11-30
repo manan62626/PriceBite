@@ -62,11 +62,12 @@
     <div class="badge">PriceBite Live Dine-Out Compare</div>
     <h1 id="restTitle">Opening Restaurant in PriceBite...</h1>
     <p id="statusMsg">
-      Checking if PriceBite is installed on your phone. If not installed, you will be redirected to PriceBite on GitHub.
+      Checking if PriceBite is installed. If you don't have the app yet, the latest PriceBite Android APK download will start automatically.
     </p>
     <a id="openAppBtn" class="btn btn-primary" href="pricebite://restaurant">Open in PriceBite App</a>
-    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest">Download Latest App on GitHub</a>
-    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite">View PriceBite Repository</a>
+    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-arm64-v8a.apk">Download Latest APK (arm64 / Most Phones)</a>
+    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-armeabi-v7a.apk">Download Latest APK (Older 32-bit Phones)</a>
+    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest">View Latest Release Notes on GitHub</a>
   </div>
   <script>
     (function () {
@@ -74,7 +75,10 @@
       var name = params.get("name");
       var area = params.get("area");
       var city = params.get("city");
-      var githubRepo = "https://github.com/manan62626/PriceBite";
+      // Permanent GitHub URL that always HTTP-302 redirects to the newest release's signed asset URL
+      var latestApkDownloadUrl =
+        "https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-arm64-v8a.apk";
+
       if (name) {
         var place = [area, city].filter(Boolean).join(", ");
         document.getElementById("restTitle").textContent = place ? name + " (" + place + ")" : name;
@@ -93,12 +97,14 @@
       // Trigger custom scheme immediately for users with PriceBite installed
       window.location.href = deepUrl;
 
-      // Redirect to GitHub repo if app isn't installed after 1.6s
+      // If app isn't installed after 1.5s, redirect directly to the latest release APK download
       setTimeout(function () {
         if (!opened && !document.hidden) {
-          window.location.replace(githubRepo);
+          document.getElementById("statusMsg").textContent =
+            "PriceBite app was not detected — redirecting to the latest PriceBite APK download...";
+          window.location.replace(latestApkDownloadUrl);
         }
-      }, 1600);
+      }, 1500);
     })();
   </script>
 </body>
