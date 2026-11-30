@@ -84,7 +84,12 @@ void main() {
     });
   });
 
-  group('Live API link validity & coordinate distances', () {
+  group(
+    'Live API link validity & coordinate distances',
+    skip: const bool.fromEnvironment('SKIP_LIVE_API_TESTS')
+        ? 'Skipped live network probe when SKIP_LIVE_API_TESTS=true'
+        : false,
+    () {
     test('verifySwiggyLink rejects Food-Delivery-only IDs and accepts real Dineout venues', () async {
       final offerService = OfferService();
 

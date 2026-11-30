@@ -10,6 +10,12 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  group(
+    'Live metro geocoding & nearby fetch',
+    skip: const bool.fromEnvironment('SKIP_LIVE_API_TESTS')
+        ? 'Skipped live network probe when SKIP_LIVE_API_TESTS=true'
+        : false,
+    () {
   test('Dynamic Reverse Geocoding and City Resolution across Indian Metros', () async {
     // 1. Bangalore
     final blrDetails = await NearbyService.getAreaDetails(12.9716, 77.5946);
@@ -68,5 +74,6 @@ void main() {
       r.name.toLowerCase().contains('anardana')
     );
     expect(hasWrongCity, isFalse);
+  });
   });
 }

@@ -44,7 +44,7 @@ jobs:
           flutter config --enable-swift-package-manager
           flutter pub get
           flutter analyze
-          flutter test
+          flutter test --dart-define=SKIP_LIVE_API_TESTS=true
 
       - name: Build unsigned iOS release
         env:
