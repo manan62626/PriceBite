@@ -130,7 +130,9 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
       await _showPostUpdateMessageOnce();
     });
 
-    _updateTimer = Timer(const Duration(milliseconds: 900), _checkUpdatesQuietly);
+    if (AppUpdateService.isInAppUpdateSupported) {
+      _updateTimer = Timer(const Duration(milliseconds: 900), _checkUpdatesQuietly);
+    }
   }
 
   void _openSharedRestaurant(RestaurantDeepLink link) {

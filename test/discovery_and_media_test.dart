@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pricebite/main.dart';
@@ -280,6 +282,32 @@ void main() {
 
       // Flush pending startup timers cleanly so test binding doesn't complain about pending Timer
       await tester.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets('ShareReceiverService.shareText invokes native share sheet on iOS', (tester) async {
+      const channel = MethodChannel('com.pricebite/share_receiver');
+      MethodCall? recorded;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+        recorded = call;
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null),
+      );
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        final ok = await ShareReceiverService.shareText(
+          'Check PriceBite deal',
+          subject: 'PriceBite Test',
+        );
+        expect(ok, isTrue);
+        expect(recorded?.method, 'shareText');
+        expect((recorded?.arguments as Map)['text'], 'Check PriceBite deal');
+        expect((recorded?.arguments as Map)['subject'], 'PriceBite Test');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
     });
   });
 }

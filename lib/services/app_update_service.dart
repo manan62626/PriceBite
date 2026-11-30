@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -83,6 +84,9 @@ class AppUpdateService {
   static const String _lastSeenBuildPrefKey = 'pricebite_last_seen_build_v1';
   static const String _pendingUpdateVerPrefKey = 'pricebite_pending_update_ver_v1';
   static const String _userAgent = 'PriceBite-Updater/1.0';
+
+  /// Direct in-app `.apk` downloads & installs are supported only on Android.
+  static bool get isInAppUpdateSupported => !kIsWeb && Platform.isAndroid;
 
   /// Must match the `version:` in `pubspec.yaml` as fallback when platform channels are absent.
   static const String fallbackVersionName = '1.0.4';
@@ -415,6 +419,15 @@ class AppUpdateService {
   /// Queries GitHub Releases (or configured endpoint) and compares against installed version.
   static Future<UpdateCheckResult> checkForUpdate({String? overrideSource}) async {
     final installed = await getInstalledVersion();
+    if (!isInAppUpdateSupported) {
+      return UpdateCheckResult(
+        isConfigured: true,
+        hasUpdate: false,
+        isSkipped: false,
+        installedVersion: installed,
+        error: 'In-app APK updates are only available on Android. Download new iOS IPA builds from GitHub Releases.',
+      );
+    }
     final rawSource = overrideSource ?? await getSavedUpdateSource();
     final endpoint = resolveApiEndpoint(rawSource);
 
@@ -504,6 +517,9 @@ class AppUpdateService {
     required void Function(int receivedBytes, int totalBytes) onProgress,
     bool Function()? isCancelled,
   }) async {
+    if (!isInAppUpdateSupported) {
+      throw StateError('In-app APK downloads are only supported on Android');
+    }
     final updatesDir = await _channel.invokeMethod<String>('getUpdatesDir');
     if (updatesDir == null || updatesDir.isEmpty) {
       throw StateError('Updates directory unavailable on this platform');
@@ -571,6 +587,7 @@ class AppUpdateService {
 
   /// Triggers Android's native PackageInstaller for the already-downloaded APK at [apkPath].
   static Future<ApkInstallStatus> installDownloadedApk(String apkPath) async {
+    if (!isInAppUpdateSupported) return ApkInstallStatus.failed;
     try {
       final status = await _channel.invokeMethod<String>('installApk', {'path': apkPath});
       if (status == 'STARTED') return ApkInstallStatus.started;

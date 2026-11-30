@@ -167,5 +167,32 @@ void main() {
         isNull,
       );
     });
+
+    test('in-app APK self-update guard safely skips non-Android platforms', () async {
+      expect(AppUpdateService.isInAppUpdateSupported, isFalse);
+      final check = await AppUpdateService.checkForUpdate();
+      expect(check.hasUpdate, isFalse);
+      expect(check.error, contains('Android'));
+      expect(
+        () => AppUpdateService.downloadApk(
+          const AppReleaseInfo(
+            tagName: 'v1.0.5',
+            versionName: '1.0.5',
+            buildNumber: 6,
+            apkUrl: 'https://example.com/app.apk',
+            assetName: 'PriceBite.apk',
+            apkSizeBytes: 1024,
+            releaseNotes: '',
+            releasePageUrl: 'https://example.com',
+          ),
+          onProgress: (_, _) {},
+        ),
+        throwsStateError,
+      );
+      expect(
+        await AppUpdateService.installDownloadedApk('/tmp/fake.apk'),
+        ApkInstallStatus.failed,
+      );
+    });
   });
 }

@@ -1,0 +1,83 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'ios/**'
+      - 'lib/**'
+      - 'assets/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/build-ios.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub Release tag (e.g. v1.0.4) to attach PriceBite-iOS-unsigned.ipa to'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-unsigned:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - name: Verify Flutter tooling
+        run: |
+          flutter config --enable-swift-package-manager
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build unsigned iOS release
+        env:
+          GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
+        run: |
+          if [ -n "$GOOGLE_MAPS_API_KEY" ]; then
+            flutter build ios --release --no-codesign --dart-define="GOOGLE_MAPS_API_KEY=$GOOGLE_MAPS_API_KEY"
+          else
+            echo "::warning::GOOGLE_MAPS_API_KEY secret is not configured; building iOS IPA without embedded Google Maps Places key."
+            flutter build ios --release --no-codesign
+          fi
+
+      - name: Package unsigned IPA for Sideloadly / AltStore
+        run: |
+          rm -rf build/ipa_staging PriceBite-iOS-unsigned.ipa
+          mkdir -p build/ipa_staging/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa_staging/Payload/Runner.app
+          (cd build/ipa_staging && zip -qry ../../PriceBite-iOS-unsigned.ipa Payload)
+          ls -lh PriceBite-iOS-unsigned.ipa
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PriceBite-iOS-unsigned-ipa
+          path: PriceBite-iOS-unsigned.ipa
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (when applicable)
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          if [ -n "$TARGET_TAG" ]; then
+            gh release upload "$TARGET_TAG" PriceBite-iOS-unsigned.ipa --clobber
+          fi

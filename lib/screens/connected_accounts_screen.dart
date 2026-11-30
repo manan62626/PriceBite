@@ -242,7 +242,9 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Updates are checked automatically on every launch when a newer release is published.',
+              AppUpdateService.isInAppUpdateSupported
+                  ? 'Updates are checked automatically on every launch when a newer release is published.'
+                  : 'In-app APK updates apply on Android. Download new iOS IPA builds from GitHub Releases.',
               style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
             ),
           ],

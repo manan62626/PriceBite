@@ -97,10 +97,12 @@ class ShareReceiverService {
     );
   }
 
-  /// Triggers Android's native OS Share Sheet so users can share to WhatsApp, Instagram, etc.
+  /// Triggers the native OS Share Sheet (Android / iOS) so users can share to WhatsApp, Instagram, Messages, etc.
   /// Returns `true` if native share opened, `false` if copied to clipboard as fallback.
   static Future<bool> shareText(String text, {String subject = 'PriceBite'}) async {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS)) {
       try {
         final ok = await _channel.invokeMethod<bool>('shareText', {
           'text': text,
