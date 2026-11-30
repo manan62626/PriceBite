@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../models/restaurant_deal.dart';
 import 'google_maps_service.dart';
 import 'offer_service.dart';
+import 'restaurant_media_service.dart';
 
 class LocationDetails {
   final String locality;
@@ -44,6 +45,34 @@ class LocationSearchResult {
 class NearbyService {
   static const _userAgent = 'PriceBite/1.0 (Mobile App; contact@pricebite.internal)';
   static const _nominatimUrl = 'https://nominatim.openstreetmap.org';
+
+  static List<String> _extractImageUrls(dynamic raw) {
+    final out = <String>{};
+    void visit(dynamic item) {
+      if (item == null) return;
+      if (item is String) {
+        final s = item.trim();
+        if ((s.startsWith('http://') || s.startsWith('https://')) &&
+            !s.contains('default-image') &&
+            !s.contains('default_image')) {
+          out.add(s);
+        } else {
+          final sw = RestaurantMediaService.normalizeSwiggyMediaUrl(s);
+          if (sw != null) out.add(sw);
+        }
+      } else if (item is List) {
+        for (final el in item) {
+          visit(el);
+        }
+      } else if (item is Map) {
+        for (final key in const ['url', 'image', 'image_url', 'cover_image_url', 'thumbnail']) {
+          if (item[key] != null) visit(item[key]);
+        }
+      }
+    }
+    visit(raw);
+    return RestaurantMediaService.prioritizePhotos(out, limit: 16);
+  }
 
   /// Requests permission and retrieves the user's current high-accuracy GPS position.
   /// Set [forceFresh] to bypass short-lived cached coordinates on manual refresh.
@@ -1048,6 +1077,12 @@ class NearbyService {
 
               final canonicalProfileUrl = 'https://magicpin.in/profilemerchant?userId=$muid';
               final deeplink = 'magicpin://profilemerchant?userId=$muid';
+              final mpPhotos = _extractImageUrls([
+                item['covers'],
+                item['cover_image_url'],
+                item['merchant_logo'],
+              ]);
+              final mpPhone = (item['merchant_mobile_number'] ?? '').toString().trim();
 
               final restId = 'magicpin_$muid';
               final rest = Restaurant(
@@ -1067,6 +1102,9 @@ class NearbyService {
                 priceForTwo: costForTwo,
                 iconEmoji: finalEmoji,
                 isTrending: dist <= 3.0 || walkinDiscount >= 25.0 || (hasTableBooking && prebookDiscount >= 25.0),
+                imageUrl: mpPhotos.isNotEmpty ? mpPhotos.first : null,
+                galleryImages: mpPhotos,
+                phone: mpPhone.isNotEmpty ? mpPhone : null,
                 tags: [
                   'Going Out',
                   if (isPubOrBar) ...['Pub & Drinks', 'Nightlife'],
@@ -1255,6 +1293,7 @@ class NearbyService {
 
             final restUrl = code.startsWith('http') ? code : 'https://www.eazydiner.com/$code';
             final restId = 'eazydiner_$resId';
+            final ezPhotos = _extractImageUrls(item['image']);
 
             final rest = Restaurant(
               id: restId,
@@ -1274,8 +1313,11 @@ class NearbyService {
               priceForTwo: costForTwo,
               iconEmoji: finalEmoji,
               isTrending: dist <= 3.0 || discountPct >= 20.0,
+              imageUrl: ezPhotos.isNotEmpty ? ezPhotos.first : null,
+              galleryImages: ezPhotos,
               tags: [
                 'Going Out',
+                if (item['is_prime'] == true) 'Prime',
                 if (isPubOrBar) ...['Pub & Drinks', 'Nightlife'],
                 if (isCafe) 'Cafe',
                 if (acceptsEazypay && discountPct > 0) ...['Walk-in', '${discountPct.toInt()}% OFF Walk-in'],
@@ -1393,6 +1435,8 @@ class NearbyService {
         double walkinPct,
         double prebookPct,
         String ctaLink,
+        List<String> photos,
+        List<String> highlights,
       })>[];
 
       for (final c in cards) {
@@ -1413,6 +1457,17 @@ class NearbyService {
           final rating = (info['avgRating'] as num?)?.toDouble() ?? 4.2;
           final cuisinesList = (info['cuisines'] as List?)?.map((x) => x.toString()).toList() ?? [];
           final cuisines = cuisinesList.join(', ');
+
+          final mediaPhotos = _extractImageUrls(info['mediaFiles']);
+          final hlList = (info['highlights'] as List?)
+                  ?.map((e) => e.toString().trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList() ??
+              <String>[];
+          if (info['vegClassifier']?.toString() == 'VEG_CLASSIFIER_VEG' &&
+              !hlList.any((h) => h.toLowerCase().contains('pure veg'))) {
+            hlList.add('Pure Veg');
+          }
 
           double costForTwo = 1000.0;
           final costStr = (info['costForTwo'] ?? '').toString();
@@ -1453,6 +1508,8 @@ class NearbyService {
             walkinPct: walkinPct,
             prebookPct: prebookPct,
             ctaLink: validUrl,
+            photos: mediaPhotos,
+            highlights: hlList,
           ));
         }
       }
@@ -1469,6 +1526,7 @@ class NearbyService {
           String resolvedUrl = cand.ctaLink;
           double walkinPct = cand.walkinPct;
           double prebookPct = cand.prebookPct;
+          final detailPhotos = <String>[...cand.photos];
 
           try {
             final detailRes = await client.get(
@@ -1483,6 +1541,14 @@ class NearbyService {
               final dHtml = utf8.decode(detailRes.bodyBytes, allowMalformed: true);
               if (dHtml.contains('"errorCode":404') || dHtml.length < 60000) {
                 return null; // Dead Dineout URL — skip so broken links never surface
+              }
+
+              for (final pm in RegExp(r'DINEOUT_ALL_RESTAURANTS/IMAGES/[^"\s\\]+').allMatches(dHtml)) {
+                final u = RestaurantMediaService.normalizeSwiggyMediaUrl(pm.group(0));
+                if (u != null && !detailPhotos.contains(u)) {
+                  detailPhotos.add(u);
+                  if (detailPhotos.length >= 12) break;
+                }
               }
 
               final canonical = RegExp(r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"')
@@ -1557,8 +1623,11 @@ class NearbyService {
             priceForTwo: cand.costForTwo,
             iconEmoji: emoji,
             isTrending: (dist > 0 && dist <= 3.0) || walkinPct >= 20 || prebookPct >= 20,
+            imageUrl: detailPhotos.isNotEmpty ? detailPhotos.first : null,
+            galleryImages: RestaurantMediaService.prioritizePhotos(detailPhotos, limit: 12),
             tags: [
               'Going Out',
+              ...cand.highlights,
               if (isPubOrBar) 'Pub & Drinks',
               if (isCafe) 'Cafe',
               if (walkinPct > 0) ...['Walk-in', '${walkinPct.toInt()}% OFF Walk-in'],
@@ -1610,6 +1679,32 @@ class NearbyService {
       client.close();
     }
     return results;
+  }
+
+  static ({bool? isOpenNow, String? statusTag}) _parseDistrictOpenStatus(
+    Map<String, dynamic> md,
+  ) {
+    final rawStatus = (md['open_status'] ?? '').toString().trim().toUpperCase();
+    final rawText = (md['open_status_text'] ?? '').toString().trim();
+    bool? isOpen;
+    if (rawStatus.startsWith('OPEN')) {
+      isOpen = true;
+    } else if (rawStatus.startsWith('CLOSE')) {
+      isOpen = false;
+    } else if (rawText.isNotEmpty) {
+      final low = rawText.toLowerCase();
+      if (low.startsWith('open now') ||
+          low.startsWith('open till') ||
+          low.startsWith('open until')) {
+        isOpen = true;
+      } else if (low.contains('closed') || low.startsWith('opens ')) {
+        isOpen = false;
+      }
+    }
+    final statusTag = rawText.isNotEmpty
+        ? rawText
+        : (isOpen == true ? 'Open Now' : (isOpen == false ? 'Closed' : null));
+    return (isOpenNow: isOpen, statusTag: statusTag);
   }
 
   /// Fetches real nearby dining venues from District (by Zomato).
@@ -1704,6 +1799,14 @@ class NearbyService {
           }
 
           final restId = 'district_$rid';
+          final openInfo = _parseDistrictOpenStatus(md);
+          final distPhotos = _extractImageUrls([
+            md['image_url'],
+            md['image'],
+            md['images'],
+            it['image_url'],
+            it['image'],
+          ]);
           results.add(Restaurant(
             id: restId,
             name: name,
@@ -1719,8 +1822,13 @@ class NearbyService {
             priceForTwo: costForTwo,
             iconEmoji: emoji,
             isTrending: dist <= 3.0 || discountPct >= 20 || prebookPct >= 20,
+            imageUrl: distPhotos.isNotEmpty ? distPhotos.first : null,
+            galleryImages: distPhotos,
+            isOpenNow: openInfo.isOpenNow,
             tags: [
               'Going Out',
+              if (openInfo.isOpenNow == true) openInfo.statusTag ?? 'Open Now',
+              if (openInfo.isOpenNow == false && openInfo.statusTag != null) openInfo.statusTag!,
               if (isPubOrBar) 'Pub & Drinks',
               if (isCafe) 'Cafe',
               if (discountPct > 0) ...['Walk-in', '${discountPct.toInt()}% OFF Walk-in'],
@@ -1911,6 +2019,7 @@ class NearbyService {
 
                   final restId = 'district_$rid';
                   final deepLink = 'edition://r/$rid';
+                  final gridPhotos = _extractImageUrls([item['media'], item['image'], item['thumbnail']]);
 
                   results.add(Restaurant(
                     id: restId,
@@ -1927,6 +2036,8 @@ class NearbyService {
                     priceForTwo: costForTwo,
                     iconEmoji: emoji,
                     isTrending: dist <= 3.0 || discountPct >= 20,
+                    imageUrl: gridPhotos.isNotEmpty ? gridPhotos.first : null,
+                    galleryImages: gridPhotos,
                     tags: [
                       'Going Out',
                       if (isPubOrBar) 'Pub & Drinks',
@@ -1985,7 +2096,8 @@ class NearbyService {
       );
     }
 
-    return results;
+    results.sort((a, b) => a.distanceKm.compareTo(b.distanceKm));
+    return await RestaurantMediaService.enrichDistrictRestaurants(results, maxFetch: 8);
   }
 
   /// Merges platform-specific restaurant lists into branch-aware unified cards,
@@ -2072,6 +2184,13 @@ class NearbyService {
             : existing.area;
         final resolvedCity = existing.city.isEmpty && r.city.isNotEmpty ? r.city : existing.city;
         final mergedTags = {...existing.tags, ...r.tags}.toList();
+        final mergedGallery = RestaurantMediaService.prioritizePhotos([
+          if (existing.imageUrl != null && existing.imageUrl!.isNotEmpty) existing.imageUrl!,
+          ...existing.galleryImages,
+          if (r.imageUrl != null && r.imageUrl!.isNotEmpty) r.imageUrl!,
+          ...r.galleryImages,
+        ], limit: 20);
+        final mergedMenus = {...existing.menuImages, ...r.menuImages}.toList();
 
         restaurantMap[matchedKey] = Restaurant(
           id: existing.id,
@@ -2088,6 +2207,11 @@ class NearbyService {
           priceForTwo: existing.priceForTwo,
           iconEmoji: existing.iconEmoji,
           isTrending: existing.isTrending || r.isTrending,
+          imageUrl: mergedGallery.isNotEmpty ? mergedGallery.first : null,
+          galleryImages: mergedGallery,
+          menuImages: mergedMenus,
+          phone: existing.phone ?? r.phone,
+          isOpenNow: existing.isOpenNow ?? r.isOpenNow,
           tags: mergedTags,
           platformOffers: updatedOffers,
         );
@@ -2266,6 +2390,9 @@ class NearbyService {
               ? (md['cuisines'] as List).join(', ')
               : (md['cuisines']?.toString() ?? 'Dining & Cafe');
 
+          final openInfo = _parseDistrictOpenStatus(md);
+          final distPhotos = _extractImageUrls([md['image_url'], md['image'], md['images'], it['image_url'], it['image']]);
+
           out.add(Restaurant(
             id: cardId,
             name: name,
@@ -2281,7 +2408,16 @@ class NearbyService {
             priceForTwo: cost,
             iconEmoji: _emojiForNameAndCuisine(name, cuisines),
             isTrending: wPct >= 15 || bPct >= 15,
-            tags: ['Walk-in', 'Pre-book', 'District'],
+            imageUrl: distPhotos.isNotEmpty ? distPhotos.first : null,
+            galleryImages: distPhotos,
+            isOpenNow: openInfo.isOpenNow,
+            tags: [
+              'Walk-in',
+              'Pre-book',
+              'District',
+              if (openInfo.isOpenNow == true) openInfo.statusTag ?? 'Open Now',
+              if (openInfo.isOpenNow == false && openInfo.statusTag != null) openInfo.statusTag!,
+            ],
             platformOffers: {
               'district': PlatformDiningOffer(
                 platformKey: 'district',
@@ -2301,7 +2437,7 @@ class NearbyService {
           ));
         }
       }
-      return out;
+      return await RestaurantMediaService.enrichDistrictRestaurants(out, maxFetch: 6);
     }
 
     // 2. EazyDiner live search + chain expansion (discovers every outlet in multi-branch chains)
@@ -2412,6 +2548,8 @@ class NearbyService {
               (it['rating'] as num?)?.toDouble() ??
               4.3;
 
+          final ezPhotos = _extractImageUrls(it['image']);
+
           out.add(Restaurant(
             id: cardId,
             name: name,
@@ -2427,7 +2565,9 @@ class NearbyService {
             priceForTwo: cost,
             iconEmoji: _emojiForNameAndCuisine(name, cuisines),
             isTrending: dealPct >= 15 || it['is_prime'] == true,
-            tags: ['Walk-in', 'Pre-book', 'EazyDiner'],
+            imageUrl: ezPhotos.isNotEmpty ? ezPhotos.first : null,
+            galleryImages: ezPhotos,
+            tags: ['Walk-in', 'Pre-book', 'EazyDiner', if (it['is_prime'] == true) 'Prime'],
             platformOffers: {
               'eazydiner': PlatformDiningOffer(
                 platformKey: 'eazydiner',
@@ -2523,6 +2663,15 @@ class NearbyService {
               await offerService.saveCustomPlatformOffers(cardId, Site.magicpin, walkin: mpPct);
             }
 
+            final mpPhotos = _extractImageUrls([
+              s['covers'],
+              s['cover_image_url'],
+              mObj?['cover_image_url'],
+              s['merchant_logo'],
+              mObj?['logo'],
+            ]);
+            final mpPhone = (s['merchant_mobile_number'] ?? mObj?['mobile_number'] ?? '').toString().trim();
+
             out.add(Restaurant(
               id: cardId,
               name: name,
@@ -2538,6 +2687,9 @@ class NearbyService {
               priceForTwo: 1000.0,
               iconEmoji: _emojiForNameAndCuisine(name, subcats.join(', ')),
               isTrending: mpPct >= 15,
+              imageUrl: mpPhotos.isNotEmpty ? mpPhotos.first : null,
+              galleryImages: mpPhotos,
+              phone: mpPhone.isNotEmpty ? mpPhone : null,
               tags: ['Walk-in', 'Magicpin'],
               platformOffers: {
                 'magicpin': PlatformDiningOffer(
@@ -2682,6 +2834,16 @@ class NearbyService {
               );
             }
 
+            final swPhotos = <String>[];
+            final seenSwPhotos = <String>{};
+            for (final m in RegExp(r'DINEOUT_ALL_RESTAURANTS/IMAGES/[^"\s\\]+').allMatches(html)) {
+              final u = RestaurantMediaService.normalizeSwiggyMediaUrl(m.group(0));
+              if (u != null && seenSwPhotos.add(u)) {
+                swPhotos.add(u);
+                if (swPhotos.length >= 12) break;
+              }
+            }
+
             out.add(Restaurant(
               id: cardId,
               name: parsedOffers.name ?? cand.name,
@@ -2697,6 +2859,8 @@ class NearbyService {
               priceForTwo: cand.cost,
               iconEmoji: _emojiForNameAndCuisine(cand.name, cand.cuisines),
               isTrending: walkinPct >= 15 || bookingPct >= 15,
+              imageUrl: swPhotos.isNotEmpty ? swPhotos.first : null,
+              galleryImages: swPhotos,
               tags: ['Walk-in', 'Pre-book', 'Swiggy Dineout'],
               platformOffers: {
                 'swiggy': PlatformDiningOffer(

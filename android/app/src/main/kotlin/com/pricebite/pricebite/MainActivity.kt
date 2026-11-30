@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private val shareChannelName = "com.pricebite/share_receiver"
     private val updateChannelName = "com.pricebite/app_updater"
     private var sharedText: String? = null
+    private var initialDeepLink: String? = null
     private var shareChannel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,9 +26,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
         sharedText?.let { text ->
             shareChannel?.invokeMethod("onSharedTextReceived", text)
+        }
+        initialDeepLink?.let { url ->
+            shareChannel?.invokeMethod("onDeepLinkReceived", url)
         }
     }
 
@@ -40,6 +45,30 @@ class MainActivity : FlutterActivity() {
                 "getInitialSharedText" -> {
                     result.success(sharedText)
                     sharedText = null
+                }
+                "getInitialDeepLink" -> {
+                    result.success(initialDeepLink)
+                    initialDeepLink = null
+                }
+                "shareText" -> {
+                    val text = call.argument<String>("text") ?: ""
+                    val subject = call.argument<String>("subject") ?: "PriceBite"
+                    if (text.isBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            putExtra(Intent.EXTRA_SUBJECT, subject)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "Share via")
+                        startActivity(chooser)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SHARE_ERROR", e.message, null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -56,6 +85,7 @@ class MainActivity : FlutterActivity() {
                                 mapOf(
                                     "versionName" to (pInfo.versionName ?: "1.0.0"),
                                     "versionCode" to versionCode.toInt(),
+                                    "abis" to Build.SUPPORTED_ABIS.toList(),
                                 )
                             )
                         } catch (e: Exception) {
@@ -121,6 +151,11 @@ class MainActivity : FlutterActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        } else if (intent?.action == Intent.ACTION_VIEW) {
+            val dataUri = intent.dataString
+            if (!dataUri.isNullOrBlank()) {
+                initialDeepLink = dataUri
+            }
         }
     }
 }

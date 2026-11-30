@@ -58,3 +58,11 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Secrets, local env files, keystores, and scratch data (never push to GitHub)
+.env*
+*.jks
+*.keystore
+key.properties
+android/key.properties
+scratch/

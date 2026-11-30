@@ -14,13 +14,16 @@ enum ApkInstallStatus {
 class AppVersionInfo {
   final String versionName;
   final int versionCode;
+  final List<String> supportedAbis;
 
   const AppVersionInfo({
     required this.versionName,
     required this.versionCode,
+    this.supportedAbis = const ['arm64-v8a', 'armeabi-v7a'],
   });
 
-  String get displayLabel => '$versionName+$versionCode';
+  int get normalizedBuildCode => versionCode >= 1000 ? versionCode % 1000 : versionCode;
+  String get displayLabel => '$versionName+$normalizedBuildCode';
 }
 
 class AppReleaseInfo {
@@ -74,13 +77,16 @@ class UpdateCheckResult {
 class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.pricebite/app_updater');
   static const String _envGithubRepo = String.fromEnvironment('GITHUB_UPDATE_REPO');
+  static const String defaultGithubRepo = 'manan62626/PriceBite';
   static const String _sourcePrefKey = 'pricebite_update_source_v1';
   static const String _skippedTagPrefKey = 'pricebite_skipped_update_tag_v1';
+  static const String _lastSeenBuildPrefKey = 'pricebite_last_seen_build_v1';
+  static const String _pendingUpdateVerPrefKey = 'pricebite_pending_update_ver_v1';
   static const String _userAgent = 'PriceBite-Updater/1.0';
 
   /// Must match the `version:` in `pubspec.yaml` as fallback when platform channels are absent.
-  static const String fallbackVersionName = '1.0.0';
-  static const int fallbackVersionCode = 1;
+  static const String fallbackVersionName = '1.0.4';
+  static const int fallbackVersionCode = 5;
 
   /// Normalizes user input such as `owner/repo`, `https://github.com/owner/repo`,
   /// or a custom `https://.../version.json` URL into a canonical fetchable API URL.
@@ -134,7 +140,7 @@ class AppUpdateService {
       if (saved != null && saved.isNotEmpty) return saved;
     } catch (_) {}
     if (_envGithubRepo.trim().isNotEmpty) return _envGithubRepo.trim();
-    return null;
+    return defaultGithubRepo;
   }
 
   static Future<void> saveUpdateSource(String source) async {
@@ -142,9 +148,9 @@ class AppUpdateService {
     final clean = source.trim();
     if (clean.isEmpty) {
       await prefs.remove(_sourcePrefKey);
+      await prefs.remove(_skippedTagPrefKey);
     } else {
       await prefs.setString(_sourcePrefKey, clean);
-      // Clear skipped version when switching release repository
       await prefs.remove(_skippedTagPrefKey);
     }
   }
@@ -165,16 +171,60 @@ class AppUpdateService {
     }
   }
 
-  /// Reads installed versionName & versionCode from native Android PackageManager.
+  /// Marks that the user initiated installing [targetVersion] so the next
+  /// cold start on that version shows the one-time "updated successfully" message.
+  static Future<void> markPendingUpdateInstall(String targetVersion) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_pendingUpdateVerPrefKey, targetVersion.trim());
+    } catch (_) {}
+  }
+
+  /// Returns a one-time success message when the app launches on a newly updated build,
+  /// clearing the flag immediately so it never repeats on subsequent starts.
+  static Future<String?> consumeJustUpdatedMessage({
+    AppVersionInfo? installedOverride,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final info = installedOverride ?? await getInstalledVersion();
+      final currentBuild = info.normalizedBuildCode;
+      final lastSeenBuild = prefs.getInt(_lastSeenBuildPrefKey);
+      final pendingVer = prefs.getString(_pendingUpdateVerPrefKey)?.trim();
+
+      final pendingMatched = pendingVer != null &&
+          pendingVer.isNotEmpty &&
+          pendingVer.replaceFirst(RegExp(r'^v', caseSensitive: false), '') ==
+              info.versionName.replaceFirst(RegExp(r'^v', caseSensitive: false), '');
+      final buildIncreased = lastSeenBuild != null && currentBuild > lastSeenBuild;
+
+      await prefs.setInt(_lastSeenBuildPrefKey, currentBuild);
+      if (pendingVer != null) {
+        await prefs.remove(_pendingUpdateVerPrefKey);
+      }
+
+      if (pendingMatched || buildIncreased) {
+        return 'PriceBite updated to v${info.versionName} (Build $currentBuild) successfully!';
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Reads installed versionName, versionCode, and supported ABIs from Android PackageManager.
   static Future<AppVersionInfo> getInstalledVersion() async {
     try {
       final res = await _channel.invokeMapMethod<String, dynamic>('getAppVersion');
       if (res != null) {
         final vName = (res['versionName']?.toString() ?? '').trim();
         final vCode = (res['versionCode'] as num?)?.toInt() ?? fallbackVersionCode;
+        final rawAbis = res['abis'] as List?;
+        final abis = rawAbis != null && rawAbis.isNotEmpty
+            ? rawAbis.map((e) => e.toString()).toList()
+            : const ['arm64-v8a', 'armeabi-v7a'];
         return AppVersionInfo(
           versionName: vName.isNotEmpty ? vName : fallbackVersionName,
           versionCode: vCode,
+          supportedAbis: abis,
         );
       }
     } catch (_) {}
@@ -204,6 +254,7 @@ class AppUpdateService {
   }
 
   /// Compares [remoteTag] + [remoteBuild] against [currentVersion] + [currentBuild].
+  /// Normalizes Flutter `--split-per-abi` version codes (`1000 * ABI_VERSION + build`).
   static bool isVersionNewer({
     required String remoteTag,
     int remoteBuild = 0,
@@ -214,7 +265,10 @@ class AppUpdateService {
     final parsedCurrent = parseVersionTag(currentVersion);
 
     final effectiveRemoteBuild = remoteBuild > 0 ? remoteBuild : parsedRemote.buildNumber;
-    final effectiveCurrentBuild = currentBuild > 0 ? currentBuild : parsedCurrent.buildNumber;
+    int effectiveCurrentBuild = currentBuild > 0 ? currentBuild : parsedCurrent.buildNumber;
+    if (effectiveCurrentBuild >= 1000 && effectiveRemoteBuild < 1000) {
+      effectiveCurrentBuild = effectiveCurrentBuild % 1000;
+    }
 
     List<int> parseParts(String v) => v
         .split('.')
@@ -238,8 +292,12 @@ class AppUpdateService {
     return false;
   }
 
-  /// Parses either a GitHub `/releases/latest` JSON payload or a simple custom manifest JSON.
-  static AppReleaseInfo? parseReleasePayload(Map<String, dynamic> json) {
+  /// Parses either a GitHub `/releases/latest` JSON payload or a simple custom manifest JSON,
+  /// automatically picking the `.apk` matching the device's CPU ABI when split APKs are uploaded.
+  static AppReleaseInfo? parseReleasePayload(
+    Map<String, dynamic> json, {
+    List<String> preferredAbis = const ['arm64-v8a', 'armeabi-v7a'],
+  }) {
     // Skip unpublished GitHub drafts
     if (json['draft'] == true) return null;
 
@@ -283,21 +341,48 @@ class AppUpdateService {
       }
     }
 
+    int scoreAsset(String name) {
+      final lower = name.toLowerCase();
+      int score = 0;
+
+      bool mentionsAnyAbi = lower.contains('arm64') ||
+          lower.contains('armeabi') ||
+          lower.contains('x86');
+
+      if (!mentionsAnyAbi) {
+        score = 60; // Universal APK fallback
+      } else {
+        for (var i = 0; i < preferredAbis.length; i++) {
+          final abi = preferredAbis[i].toLowerCase();
+          final shortAbi = abi == 'arm64-v8a' ? 'arm64' : abi;
+          if (lower.contains(abi) || lower.contains(shortAbi)) {
+            score = 120 - (i * 15);
+            break;
+          }
+        }
+        if (score == 0) score = 10; // Mismatched ABI
+      }
+
+      if (lower.contains('release')) score += 8;
+      if (lower.contains('debug')) score -= 20;
+      return score;
+    }
+
     String apkUrl = '';
     String assetName = 'PriceBite.apk';
     int apkSize = 0;
 
     final assets = json['assets'] as List? ?? const [];
     Map<String, dynamic>? chosenAsset;
+    int bestScore = -999;
     for (final rawAsset in assets) {
       if (rawAsset is! Map<String, dynamic>) continue;
       final aName = (rawAsset['name'] ?? '').toString();
       if (!aName.toLowerCase().endsWith('.apk')) continue;
-      final lower = aName.toLowerCase();
-      // Prefer release/arm64 or general PriceBite.apk over debug if multiple uploaded
-      if (chosenAsset == null ||
-          (lower.contains('release') && !(chosenAsset['name'] ?? '').toString().toLowerCase().contains('release'))) {
+      final sc = scoreAsset(aName);
+      if (chosenAsset == null || sc > bestScore) {
         chosenAsset = rawAsset;
+        bestScore = sc;
       }
     }
 
@@ -348,6 +433,7 @@ class AppUpdateService {
         headers: const {
           'User-Agent': _userAgent,
           'Accept': 'application/vnd.github+json',
+          'Cache-Control': 'no-cache',
         },
       ).timeout(const Duration(seconds: 8));
 
@@ -357,7 +443,6 @@ class AppUpdateService {
           hasUpdate: false,
           isSkipped: false,
           installedVersion: installed,
-          error: 'No published releases found yet on this repository.',
         );
       }
       if (res.statusCode != 200) {
@@ -371,7 +456,10 @@ class AppUpdateService {
       }
 
       final decoded = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      final release = parseReleasePayload(decoded);
+      final release = parseReleasePayload(
+        decoded,
+        preferredAbis: installed.supportedAbis,
+      );
       if (release == null) {
         return UpdateCheckResult(
           isConfigured: true,

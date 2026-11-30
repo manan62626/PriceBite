@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.pricebite.pricebite",
+      "sha256_cert_fingerprints": [
+        "2A:39:5C:F6:D5:FB:CF:F1:B9:90:B6:95:21:99:9B:EE:F7:BE:E6:29:40:B1:0B:E7:25:20:ED:3F:0F:D9:20:25"
+      ]
+    }
+  }
+]

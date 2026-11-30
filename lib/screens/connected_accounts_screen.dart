@@ -1,15 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../core/models.dart';
 import '../core/state.dart';
 import '../models/connected_accounts.dart';
 import '../services/account_storage_service.dart';
 import '../services/app_update_service.dart';
-import '../services/google_maps_service.dart';
 import '../services/history_storage_service.dart';
 import '../services/offer_service.dart';
-import '../widgets/update_dialog.dart';
 
 class ConnectedAccountsScreen extends StatefulWidget {
   final VoidCallback? onAccountsUpdated;
@@ -25,9 +22,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
   bool _isLoading = true;
   double _lifetimeSavings = 0.0;
   int _lifetimeMeals = 0;
-  String? _googleMapsApiKey;
   AppVersionInfo? _installedVersion;
-  String? _updateRepoSource;
   final OfferService _offerService = OfferService();
   final HistoryStorageService _historyService = const HistoryStorageService();
 
@@ -43,9 +38,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
     final cards = await AccountStorageService.loadUserBankCards();
     final settings = await _offerService.loadSettings();
     final lifetime = await _historyService.getLifetimeSavings();
-    final mapsKey = await GoogleMapsService.getApiKey();
     final ver = await AppUpdateService.getInstalledVersion();
-    final updSrc = await AppUpdateService.getSavedUpdateSource();
     settings.cards = cards;
     if (mounted) {
       setState(() {
@@ -54,9 +47,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
         _settings = settings;
         _lifetimeSavings = lifetime.totalSaved;
         _lifetimeMeals = lifetime.mealsCount;
-        _googleMapsApiKey = mapsKey;
         _installedVersion = ver;
-        _updateRepoSource = updSrc;
         _isLoading = false;
       });
     }
@@ -162,7 +153,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Credits & Payment Offers'), elevation: 0),
+      appBar: AppBar(title: const Text('Settings & Accounts'), elevation: 0),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -199,8 +190,6 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
           const SizedBox(height: 24),
           _buildConvenienceFeesSection(isDark),
           const SizedBox(height: 16),
-          _buildGoogleMapsSection(isDark),
-          const SizedBox(height: 16),
           _buildAppUpdatesSection(isDark),
           const SizedBox(height: 32),
         ],
@@ -210,10 +199,8 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
 
   Widget _buildAppUpdatesSection(bool isDark) {
     final verLabel = _installedVersion != null
-        ? 'v${_installedVersion!.versionName} (Build ${_installedVersion!.versionCode})'
+        ? 'v${_installedVersion!.versionName} (Build ${_installedVersion!.normalizedBuildCode})'
         : 'v${AppUpdateService.fallbackVersionName}';
-    final repoDisplay = AppUpdateService.formatSourceForDisplay(_updateRepoSource);
-    final hasRepo = repoDisplay.isNotEmpty;
 
     return Card(
       shape: RoundedRectangleBorder(
@@ -241,7 +228,7 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'App Updates (GitHub Releases)',
+                        'App Version',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                       Text(
@@ -251,135 +238,11 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
                     ],
                   ),
                 ),
-                FilledButton.tonal(
-                  onPressed: () async {
-                    await AppUpdateDialog.checkManually(context);
-                    await _loadData();
-                  },
-                  style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                  child: const Text('Check Updates'),
-                ),
               ],
             ),
             const SizedBox(height: 8),
             Text(
-              hasRepo
-                  ? 'Update source: $repoDisplay — checks automatically on startup and lets you download & install new releases.'
-                  : 'No GitHub repo set yet. Tap Check Updates to enter "username/repo" and enable 1-tap in-app APK updates.',
-              style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _editGoogleMapsKeyDialog() async {
-    final controller = TextEditingController(text: _googleMapsApiKey ?? '');
-    final res = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Google Maps API Key (Optional)'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: controller,
-                decoration: const InputDecoration(
-                  labelText: 'API Key',
-                  hintText: 'AIza... (leave empty for free GPS distance)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Without a key, PriceBite calculates exact GPS distances directly from verified restaurant coordinates. Adding a Google Maps Platform key upgrades nearby cards to live driving road distances via Places & Routes APIs.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: () async {
-                  final uri = Uri.parse(
-                    'https://mapsplatform.google.com/maps-demo-key?utm_campaign=gmp_git_agentskills_v1',
-                  );
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
-                },
-                icon: const Icon(Icons.open_in_new, size: 16),
-                label: const Text('Get Free Maps Demo Key'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          if (_googleMapsApiKey != null && _googleMapsApiKey!.isNotEmpty)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, ''),
-              child: const Text('Clear'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: const Text('Save Key'),
-          ),
-        ],
-      ),
-    );
-    if (res != null) {
-      await GoogleMapsService.saveApiKey(res);
-      await _loadData();
-    }
-  }
-
-  Widget _buildGoogleMapsSection(bool isDark) {
-    final hasKey = _googleMapsApiKey != null && _googleMapsApiKey!.isNotEmpty;
-    final maskedKey = hasKey && _googleMapsApiKey!.length > 6
-        ? '••••${_googleMapsApiKey!.substring(_googleMapsApiKey!.length - 4)}'
-        : (hasKey ? 'Configured' : 'Using exact GPS coordinates');
-
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: Colors.blueAccent.withValues(alpha: 0.3)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: Colors.blueAccent.withValues(alpha: 0.15),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.map_outlined, color: Colors.blueAccent, size: 20),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Text(
-                    'Google Maps Road Distance',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                  ),
-                ),
-                FilledButton.tonal(
-                  onPressed: _editGoogleMapsKeyDialog,
-                  style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                  child: Text(hasKey ? 'Edit Key' : 'Add Key'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              hasKey
-                  ? 'Active ($maskedKey) — enriches nearby venues with live driving road distances.'
-                  : 'Optional API key ($maskedKey). Add a Google Maps key to compute live driving road distances.',
+              'Updates are checked automatically on every launch when a newer release is published.',
               style: TextStyle(fontSize: 12, color: isDark ? Colors.white60 : Colors.black54),
             ),
           ],

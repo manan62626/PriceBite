@@ -193,6 +193,11 @@ class Restaurant {
   final double priceForTwo;
   final String iconEmoji;
   final bool isTrending;
+  final String? imageUrl;
+  final List<String> galleryImages;
+  final List<String> menuImages;
+  final String? phone;
+  final bool? isOpenNow;
   final List<String> tags;
   final Map<String, PlatformDiningOffer> platformOffers;
 
@@ -211,6 +216,11 @@ class Restaurant {
     required this.priceForTwo,
     this.iconEmoji = '🍽️',
     this.isTrending = false,
+    this.imageUrl,
+    this.galleryImages = const [],
+    this.menuImages = const [],
+    this.phone,
+    this.isOpenNow,
     this.tags = const [],
     required this.platformOffers,
   });
@@ -230,6 +240,11 @@ class Restaurant {
     double? priceForTwo,
     String? iconEmoji,
     bool? isTrending,
+    String? imageUrl,
+    List<String>? galleryImages,
+    List<String>? menuImages,
+    String? phone,
+    bool? isOpenNow,
     List<String>? tags,
     Map<String, PlatformDiningOffer>? platformOffers,
   }) =>
@@ -248,6 +263,11 @@ class Restaurant {
         priceForTwo: priceForTwo ?? this.priceForTwo,
         iconEmoji: iconEmoji ?? this.iconEmoji,
         isTrending: isTrending ?? this.isTrending,
+        imageUrl: imageUrl ?? this.imageUrl,
+        galleryImages: galleryImages ?? this.galleryImages,
+        menuImages: menuImages ?? this.menuImages,
+        phone: phone ?? this.phone,
+        isOpenNow: isOpenNow ?? this.isOpenNow,
         tags: tags ?? this.tags,
         platformOffers: platformOffers ?? this.platformOffers,
       );
@@ -277,6 +297,11 @@ class Restaurant {
         'priceForTwo': priceForTwo,
         'iconEmoji': iconEmoji,
         'isTrending': isTrending,
+        if (imageUrl != null && imageUrl!.isNotEmpty) 'imageUrl': imageUrl,
+        if (galleryImages.isNotEmpty) 'galleryImages': galleryImages,
+        if (menuImages.isNotEmpty) 'menuImages': menuImages,
+        if (phone != null && phone!.isNotEmpty) 'phone': phone,
+        if (isOpenNow != null) 'isOpenNow': isOpenNow,
         'tags': tags,
         'platformOffers':
             platformOffers.map((k, v) => MapEntry(k, v.toJson())),
@@ -297,6 +322,17 @@ class Restaurant {
         priceForTwo: (json['priceForTwo'] as num?)?.toDouble() ?? 1200.0,
         iconEmoji: json['iconEmoji'] as String? ?? '🍽️',
         isTrending: json['isTrending'] as bool? ?? false,
+        imageUrl: json['imageUrl'] as String?,
+        galleryImages: (json['galleryImages'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+        menuImages: (json['menuImages'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+        phone: json['phone'] as String?,
+        isOpenNow: json['isOpenNow'] as bool?,
         tags: (json['tags'] as List<dynamic>?)
                 ?.map((e) => e.toString())
                 .toList() ??

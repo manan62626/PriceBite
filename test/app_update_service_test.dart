@@ -46,7 +46,7 @@ void main() {
           remoteTag: 'v1.0.0',
           remoteBuild: 2,
           currentVersion: '1.0.0',
-          currentBuild: 1,
+          currentBuild: 2001, // Split-ABI arm64 build 1 -> 2001
         ),
         isTrue,
       );
@@ -54,7 +54,7 @@ void main() {
         AppUpdateService.isVersionNewer(
           remoteTag: 'v1.0.0+1',
           currentVersion: '1.0.0',
-          currentBuild: 1,
+          currentBuild: 2001,
         ),
         isFalse,
       );
@@ -68,7 +68,7 @@ void main() {
       );
     });
 
-    test('parseReleasePayload extracts GitHub Release APK asset, prefers release build, skips drafts', () {
+    test('parseReleasePayload extracts GitHub Release APK asset matching CPU ABI and skips drafts', () {
       final draft = AppUpdateService.parseReleasePayload({
         'draft': true,
         'tag_name': 'v2.0.0',
@@ -85,30 +85,87 @@ void main() {
         'body': 'Faster search and in-app updates',
         'assets': [
           {'name': 'checksums.txt', 'browser_download_url': 'https://example.com/checksums.txt', 'size': 120},
-          {'name': 'PriceBite-debug.apk', 'browser_download_url': 'https://example.com/PriceBite-debug.apk', 'size': 180000000},
-          {'name': 'PriceBite-release.apk', 'browser_download_url': 'https://example.com/PriceBite-release.apk', 'size': 25000000},
+          {'name': 'PriceBite-x86_64.apk', 'browser_download_url': 'https://example.com/PriceBite-x86_64.apk', 'size': 21000000},
+          {'name': 'PriceBite-armeabi-v7a.apk', 'browser_download_url': 'https://example.com/PriceBite-armeabi-v7a.apk', 'size': 18000000},
+          {'name': 'PriceBite-arm64-v8a.apk', 'browser_download_url': 'https://example.com/PriceBite-arm64-v8a.apk', 'size': 19000000},
         ],
-      });
+      }, preferredAbis: const ['arm64-v8a', 'armeabi-v7a']);
       expect(github, isNotNull);
       expect(github!.versionName, '1.1.0');
       expect(github.buildNumber, 3);
-      expect(github.assetName, 'PriceBite-release.apk');
-      expect(github.apkUrl, 'https://example.com/PriceBite-release.apk');
-      expect(github.apkSizeBytes, 25000000);
+      expect(github.assetName, 'PriceBite-arm64-v8a.apk');
+      expect(github.apkUrl, 'https://example.com/PriceBite-arm64-v8a.apk');
+      expect(github.apkSizeBytes, 19000000);
       expect(github.releaseNotes, 'Faster search and in-app updates');
     });
 
-    test('saveUpdateSource & skipVersion persist across calls', () async {
-      expect(await AppUpdateService.getSavedUpdateSource(), isNull);
-      await AppUpdateService.saveUpdateSource('manan/pricebite');
-      expect(await AppUpdateService.getSavedUpdateSource(), 'manan/pricebite');
+    test('saveUpdateSource & skipVersion persist across calls and fallback to defaultGithubRepo', () async {
+      expect(await AppUpdateService.getSavedUpdateSource(), AppUpdateService.defaultGithubRepo);
+      await AppUpdateService.saveUpdateSource('manan/pricebite-fork');
+      expect(await AppUpdateService.getSavedUpdateSource(), 'manan/pricebite-fork');
 
       await AppUpdateService.skipVersion('v1.1.0');
       expect(await AppUpdateService.getSkippedVersion(), 'v1.1.0');
 
-      // Changing repo resets skipped tag cleanly
+      // Changing or clearing repo resets skipped tag cleanly and restores default repo
       await AppUpdateService.saveUpdateSource('manan/pricebite-v2');
       expect(await AppUpdateService.getSkippedVersion(), isNull);
+      await AppUpdateService.saveUpdateSource('');
+      expect(await AppUpdateService.getSavedUpdateSource(), AppUpdateService.defaultGithubRepo);
+      // Skipping intermediate v1.0.1 never blocks Build 3 (v1.0.2) and direct Build 1 -> Build 3 upgrade works cleanly
+      expect(
+        AppUpdateService.isVersionNewer(
+          remoteTag: 'v1.0.2+3',
+          currentVersion: '1.0.0',
+          currentBuild: 2001, // Build 1 (arm64-v8a)
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isVersionNewer(
+          remoteTag: 'v1.0.0',
+          remoteBuild: 3, // Even if semver unchanged, Build 3 > Build 1 directly
+          currentVersion: '1.0.0',
+          currentBuild: 2001,
+        ),
+        isTrue,
+      );
+      await AppUpdateService.skipVersion('v1.0.1');
+      expect(await AppUpdateService.getSkippedVersion() != 'v1.0.2', isTrue);
+    });
+
+    test('consumeJustUpdatedMessage shows one-time success toast only once after update', () async {
+      // Fresh install: records baseline build silently and returns null
+      expect(
+        await AppUpdateService.consumeJustUpdatedMessage(
+          installedOverride: const AppVersionInfo(versionName: '1.0.2', versionCode: 3),
+        ),
+        isNull,
+      );
+
+      // Same build restart: silent
+      expect(
+        await AppUpdateService.consumeJustUpdatedMessage(
+          installedOverride: const AppVersionInfo(versionName: '1.0.2', versionCode: 3),
+        ),
+        isNull,
+      );
+
+      // Next launch on newer Build 4: emits once, then stays silent forever on Build 4
+      await AppUpdateService.markPendingUpdateInstall('1.0.3');
+      final msg = await AppUpdateService.consumeJustUpdatedMessage(
+        installedOverride: const AppVersionInfo(versionName: '1.0.3', versionCode: 2004),
+      );
+      expect(msg, contains('updated to v1.0.3'));
+      expect(msg, contains('Build 4'));
+
+      // Subsequent start on Build 4 must NOT repeat the banner
+      expect(
+        await AppUpdateService.consumeJustUpdatedMessage(
+          installedOverride: const AppVersionInfo(versionName: '1.0.3', versionCode: 2004),
+        ),
+        isNull,
+      );
     });
   });
 }

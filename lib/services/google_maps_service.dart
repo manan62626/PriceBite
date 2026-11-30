@@ -3,31 +3,157 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/restaurant_deal.dart';
 
-/// Optional Google Maps Platform helper (Places API New + Routes API).
-/// Uses a user-configured key or `--dart-define=GOOGLE_MAPS_API_KEY=...`.
-/// Never hardcodes an API key; falls back cleanly when no key is provided.
+/// Verified restaurant details resolved from Google Places API (New).
+class GoogleVenueDetails {
+  final String? placeId;
+  final String? name;
+  final String? formattedAddress;
+  final double? lat;
+  final double? lng;
+  final String? phoneNumber;
+  final String? googleMapsUri;
+  final bool? openNow;
+  final List<String> weekdayDescriptions;
+  final List<String> attributes;
+
+  const GoogleVenueDetails({
+    this.placeId,
+    this.name,
+    this.formattedAddress,
+    this.lat,
+    this.lng,
+    this.phoneNumber,
+    this.googleMapsUri,
+    this.openNow,
+    this.weekdayDescriptions = const [],
+    this.attributes = const [],
+  });
+}
+
+/// Google Maps Platform helper (Places API New + Routes API).
+/// API key is injected securely at build time via `--dart-define=GOOGLE_MAPS_API_KEY=...`
+/// (or `--dart-define-from-file`) so no secret key is stored in source control.
 class GoogleMapsService {
   static const String _envApiKey = String.fromEnvironment('GOOGLE_MAPS_API_KEY');
-  static const String _prefKey = 'google_maps_api_key_v1';
+  static const String _prefKey = 'gmaps_api_key';
   static const String _solutionId = 'gmp_git_agentskills_v1';
+  static final Map<String, GoogleVenueDetails?> _venueCache = {};
 
   static Future<String?> getApiKey() async {
     if (_envApiKey.trim().isNotEmpty) return _envApiKey.trim();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString(_prefKey)?.trim();
-      if (saved != null && saved.isNotEmpty) return saved;
-    } catch (_) {}
-    return null;
+    final prefs = await SharedPreferences.getInstance();
+    final k = prefs.getString(_prefKey)?.trim();
+    return (k != null && k.isNotEmpty) ? k : null;
   }
 
   static Future<void> saveApiKey(String key) async {
     final prefs = await SharedPreferences.getInstance();
-    final clean = key.trim();
-    if (clean.isEmpty) {
+    if (key.trim().isEmpty) {
       await prefs.remove(_prefKey);
     } else {
-      await prefs.setString(_prefKey, clean);
+      await prefs.setString(_prefKey, key.trim());
+    }
+  }
+
+  /// Resolves verified Google Maps placeId, exact branch coordinates, phone number,
+  /// street address, opening status, and dining attributes via Places API (New).
+  static Future<GoogleVenueDetails?> findVenueDetails({
+    required String restaurantName,
+    String? area,
+    String? city,
+    double? biasLat,
+    double? biasLng,
+  }) async {
+    final cleanParts = [
+      restaurantName.trim(),
+      if (area != null && area.trim().isNotEmpty && area.trim() != 'Nearby') area.trim(),
+      if (city != null && city.trim().isNotEmpty && city.trim() != 'Nearby') city.trim(),
+    ].where((s) => s.isNotEmpty).toList();
+    if (cleanParts.isEmpty) return null;
+
+    final cacheKey =
+        '${cleanParts.join('|').toLowerCase()}|${biasLat?.toStringAsFixed(2) ?? ''}|${biasLng?.toStringAsFixed(2) ?? ''}';
+    if (_venueCache.containsKey(cacheKey)) {
+      return _venueCache[cacheKey];
+    }
+
+    final apiKey = await getApiKey();
+    if (apiKey == null) return null;
+
+    try {
+      final body = <String, dynamic>{
+        'textQuery': cleanParts.join(', '),
+        'includedType': 'restaurant',
+        'maxResultCount': 1,
+        if (biasLat != null && biasLng != null)
+          'locationBias': {
+            'circle': {
+              'center': {'latitude': biasLat, 'longitude': biasLng},
+              'radius': 25000.0,
+            },
+          },
+      };
+
+      final res = await http
+          .post(
+            Uri.parse('https://places.googleapis.com/v1/places:searchText'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask':
+                  'places.id,places.displayName,places.formattedAddress,places.location,places.nationalPhoneNumber,places.internationalPhoneNumber,places.googleMapsUri,places.currentOpeningHours,places.servesBeer,places.servesWine,places.servesVegetarianFood,places.outdoorSeating,places.allowsDogs,places.liveMusic',
+              'X-Goog-Maps-Solution-ID': _solutionId,
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 7));
+
+      if (res.statusCode != 200) {
+        _venueCache[cacheKey] = null;
+        return null;
+      }
+
+      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      final places = data['places'] as List? ?? [];
+      if (places.isEmpty) {
+        _venueCache[cacheKey] = null;
+        return null;
+      }
+
+      final p = places.first as Map<String, dynamic>;
+      final loc = p['location'] as Map<String, dynamic>?;
+      final pLat = (loc?['latitude'] as num?)?.toDouble();
+      final pLng = (loc?['longitude'] as num?)?.toDouble();
+      final hours = p['currentOpeningHours'] as Map<String, dynamic>?;
+      final phone = (p['internationalPhoneNumber'] ?? p['nationalPhoneNumber'])?.toString().trim();
+
+      final attrs = <String>[
+        if (p['servesVegetarianFood'] == true) 'Pure Veg Options',
+        if (p['servesBeer'] == true || p['servesWine'] == true) 'Alcohol Served',
+        if (p['outdoorSeating'] == true) 'Outdoor Seating',
+        if (p['liveMusic'] == true) 'Live Music',
+        if (p['allowsDogs'] == true) 'Pet Friendly',
+      ];
+
+      final details = GoogleVenueDetails(
+        placeId: p['id']?.toString(),
+        name: (p['displayName'] as Map?)?['text']?.toString(),
+        formattedAddress: p['formattedAddress']?.toString(),
+        lat: pLat,
+        lng: pLng,
+        phoneNumber: (phone != null && phone.isNotEmpty) ? phone : null,
+        googleMapsUri: p['googleMapsUri']?.toString(),
+        openNow: hours?['openNow'] as bool?,
+        weekdayDescriptions: (hours?['weekdayDescriptions'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+        attributes: attrs,
+      );
+      _venueCache[cacheKey] = details;
+      return details;
+    } catch (_) {
+      return null;
     }
   }
 

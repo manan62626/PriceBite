@@ -11,6 +11,10 @@ import '../services/account_storage_service.dart';
 import '../services/nearby_service.dart';
 import '../services/offer_service.dart';
 import '../services/restaurant_cache_service.dart';
+import '../services/restaurant_media_service.dart';
+import '../services/saved_restaurants_service.dart';
+import '../widgets/discovery_sheets.dart';
+import '../widgets/restaurant_thumbnail.dart';
 import '../widgets/shimmer_skeleton.dart';
 import 'connected_accounts_screen.dart';
 import 'live_compare_screen.dart';
@@ -26,8 +30,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
   final TextEditingController _searchController = TextEditingController();
   final OfferService _offerService = OfferService();
 
-  String _selectedCategory = 'All';
-  String _selectedSort = 'distance'; // Default is 📍 Nearest! ('distance', 'discount', 'rating', 'price')
+  DiscoveryFilters _filters = DiscoveryFilters.empty;
+  String _selectedSort = 'distance'; // 'distance', 'discount', 'rating_desc', 'rating_asc', 'price_asc', 'price_desc'
   String _currentLocation = 'Detecting location...';
   bool _isDetectingLocation = true;
   bool _locationFailed = false;
@@ -39,22 +43,14 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
   bool _isLiveSearching = false;
   String _activeLiveSearchQuery = '';
   List<Restaurant> _liveSearchResults = [];
+  int _mediaEnrichmentEpoch = 0;
+  final Set<String> _mediaEnrichedIds = {};
 
   List<Restaurant> _allRestaurants = [];
   List<Restaurant> _filteredRestaurants = [];
 
-  static const List<String> _categories = [
-    'All',
-    '🔥 Best Deals (25%+)',
-    '📅 Pre-book Deals',
-    '🚶 Walk-in Offers',
-    '🍛 North Indian',
-    '🍜 Chinese & Asian',
-    '🍕 Fast Food & Pizza',
-    '🥘 South Indian',
-    '☕ Cafes & Desserts',
-    '🍻 Pubs & Bars',
-  ];
+  Set<String> _savedIds = {};
+  List<Restaurant> _savedRestaurants = [];
 
   Map<String, PlatformAccount> _accounts = {};
   bool _isLoading = true;
@@ -168,6 +164,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           lat: lat,
           lng: lng,
         );
+        unawaited(_scheduleHomeMediaEnrichment(places, updateNearbyCache: true));
       }
     } catch (_) {
       if (mounted) {
@@ -297,6 +294,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
             lat: pos.latitude,
             lng: pos.longitude,
           );
+          unawaited(_scheduleHomeMediaEnrichment(places, updateNearbyCache: true));
           return;
         }
       }
@@ -314,14 +312,107 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     }
   }
 
+  Future<void> _scheduleHomeMediaEnrichment(
+    List<Restaurant> venues, {
+    bool updateNearbyCache = false,
+  }) async {
+    final epoch = ++_mediaEnrichmentEpoch;
+    final candidates = <Restaurant>[];
+    for (final r in venues) {
+      if (_mediaEnrichedIds.contains(r.id)) continue;
+      final uniquePhotos = <String>{
+        if (r.imageUrl != null && r.imageUrl!.startsWith('http')) r.imageUrl!,
+        ...r.galleryImages.where((u) => u.startsWith('http')),
+      };
+      final onlyMagicpin = (r.imageUrl ?? '').contains('magicpin');
+      if (uniquePhotos.length < 2 || onlyMagicpin) {
+        _mediaEnrichedIds.add(r.id);
+        candidates.add(r);
+        if (candidates.length >= 12) break;
+      }
+    }
+    if (candidates.isEmpty) return;
+
+    var anyUpdated = false;
+    for (var i = 0; i < candidates.length; i += 3) {
+      if (!mounted || epoch != _mediaEnrichmentEpoch) return;
+      final batch = candidates.sublist(i, (i + 3).clamp(0, candidates.length));
+      final enriched = await Future.wait(
+        batch.map((r) => RestaurantMediaService.enrichHomeRestaurant(r, offerService: _offerService)),
+      );
+      if (!mounted || epoch != _mediaEnrichmentEpoch) return;
+
+      final updatesById = <String, Restaurant>{};
+      for (final r in enriched) {
+        if (r != null) updatesById[r.id] = r;
+      }
+      if (updatesById.isEmpty) continue;
+
+      anyUpdated = true;
+      setState(() {
+        _allRestaurants = _allRestaurants
+            .map((r) => updatesById[r.id] ?? r)
+            .toList(growable: false);
+        _liveSearchResults = _liveSearchResults
+            .map((r) => updatesById[r.id] ?? r)
+            .toList(growable: false);
+      });
+      _applyFilters();
+    }
+
+    if (anyUpdated && updateNearbyCache && mounted && _userLat != null && _userLng != null) {
+      await RestaurantCacheService.saveCache(
+        _currentLocation,
+        _allRestaurants,
+        lat: _userLat,
+        lng: _userLng,
+      );
+    }
+  }
+
   Future<void> _loadData() async {
-    final accs = await AccountStorageService.loadAccounts();
+    final accsFuture = AccountStorageService.loadAccounts();
+    final savedFuture = SavedRestaurantsService.loadSavedRestaurants();
+    final accs = await accsFuture;
+    final saved = await savedFuture;
     if (mounted) {
       setState(() {
         _accounts = accs;
+        _savedRestaurants = saved;
+        _savedIds = saved.map((r) => r.id).toSet();
         _isLoading = false;
       });
+      if (_filters.dealModes.contains('saved')) {
+        _applyFilters();
+      }
     }
+  }
+
+  Future<void> _toggleBookmark(Restaurant restaurant) async {
+    HapticFeedback.lightImpact();
+    final nowSaved = await SavedRestaurantsService.toggleSaved(restaurant);
+    final saved = await SavedRestaurantsService.loadSavedRestaurants();
+    if (!mounted) return;
+    setState(() {
+      _savedRestaurants = saved;
+      _savedIds = saved.map((r) => r.id).toSet();
+    });
+    if (_filters.dealModes.contains('saved')) {
+      _applyFilters();
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            nowSaved
+                ? 'Saved ${restaurant.name} to bookmarks'
+                : 'Removed ${restaurant.name} from bookmarks',
+          ),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
   }
 
   void _onSearchChanged(String query) {
@@ -401,6 +492,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         _isLiveSearching = false;
       });
       _applyFilters();
+      unawaited(_scheduleHomeMediaEnrichment(results));
     } catch (_) {
       if (mounted && _searchController.text.trim().toLowerCase() == trimmed.toLowerCase()) {
         setState(() => _isLiveSearching = false);
@@ -502,12 +594,121 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     _openRestaurant(tempRest);
   }
 
-  void _onCategorySelected(String category) {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _selectedCategory = category;
-    });
-    _applyFilters();
+  Future<void> _openSortSheet() async {
+    final chosen = await showSortBottomSheet(context, currentSort: _selectedSort);
+    if (chosen != null && chosen != _selectedSort && mounted) {
+      setState(() => _selectedSort = chosen);
+      _applyFilters();
+    }
+  }
+
+  Future<void> _openFiltersSheet() async {
+    final updated = await showFiltersBottomSheet(context, currentFilters: _filters);
+    if (updated != null && mounted) {
+      setState(() => _filters = updated);
+      _applyFilters();
+    }
+  }
+
+  bool _matchesVibe(Restaurant rest, String vibeKey) {
+    final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
+    switch (vibeKey) {
+      case 'pure_veg':
+        return text.contains('pure veg') ||
+            text.contains('vegetarian') ||
+            (text.contains('veg') && !text.contains('non-veg') && !text.contains('non veg'));
+      case 'alcohol':
+        return text.contains('alcohol') ||
+            text.contains('bar') ||
+            text.contains('pub') ||
+            text.contains('brew') ||
+            text.contains('cocktail') ||
+            text.contains('beer') ||
+            text.contains('wine');
+      case 'rooftop':
+        return text.contains('rooftop') ||
+            text.contains('outdoor') ||
+            text.contains('terrace') ||
+            text.contains('open air') ||
+            text.contains('courtyard');
+      case 'buffet':
+        return text.contains('buffet') || text.contains('brunch') || text.contains('unlimited');
+      case 'family':
+        return text.contains('family') ||
+            text.contains('kids') ||
+            text.contains('casual dining') ||
+            text.contains('thali');
+      case 'pet_friendly':
+        return text.contains('pet friendly') || text.contains('pet-friendly');
+      case 'parking':
+        return text.contains('parking') || text.contains('valet');
+      case 'nightlife':
+        return text.contains('nightlife') ||
+            text.contains('live music') ||
+            text.contains('lounge') ||
+            text.contains('club');
+      default:
+        return true;
+    }
+  }
+
+  bool _matchesCuisine(Restaurant rest, String cuisineKey) {
+    final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
+    switch (cuisineKey) {
+      case 'north_indian':
+        return text.contains('north indian') ||
+            text.contains('punjabi') ||
+            text.contains('thali') ||
+            text.contains('mughlai') ||
+            text.contains('tandoor') ||
+            text.contains('kebab');
+      case 'chinese_asian':
+        return text.contains('chinese') ||
+            text.contains('asian') ||
+            text.contains('noodles') ||
+            text.contains('dim sum') ||
+            text.contains('momos') ||
+            text.contains('sushi') ||
+            text.contains('thai') ||
+            text.contains('japanese') ||
+            text.contains('oriental');
+      case 'pizza_italian':
+        return text.contains('pizza') ||
+            text.contains('italian') ||
+            text.contains('pasta') ||
+            text.contains('burger') ||
+            text.contains('fast food');
+      case 'south_indian':
+        return text.contains('south indian') ||
+            text.contains('dosa') ||
+            text.contains('idli') ||
+            text.contains('uttapam') ||
+            text.contains('sambhar');
+      case 'cafe_dessert':
+        return rest.tags.contains('Cafe') ||
+            text.contains('cafe') ||
+            text.contains('coffee') ||
+            text.contains('bakery') ||
+            text.contains('bistro') ||
+            text.contains('dessert') ||
+            text.contains('waffle') ||
+            text.contains('cake');
+      case 'continental':
+        return text.contains('continental') ||
+            text.contains('mediterranean') ||
+            text.contains('european') ||
+            text.contains('modern indian') ||
+            text.contains('fine dining');
+      case 'pubs_bars':
+        return rest.tags.contains('Pub & Drinks') ||
+            rest.tags.contains('Nightlife') ||
+            text.contains('pub') ||
+            text.contains('bar') ||
+            text.contains('brew') ||
+            text.contains('lounge');
+      default:
+        return true;
+    }
   }
 
   void _applyFilters() {
@@ -557,84 +758,80 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       }
     }
 
+    // Include bookmarked spots from other searches/cities when filtering by Saved
+    if (_filters.dealModes.contains('saved') && _savedRestaurants.isNotEmpty) {
+      for (final savedRest in _savedRestaurants) {
+        if (tokens.isNotEmpty) {
+          final searchableText =
+              '${savedRest.name} ${savedRest.cuisine} ${savedRest.area} ${savedRest.city} ${savedRest.tags.join(" ")}'
+                  .toLowerCase();
+          if (!tokens.every((token) => searchableText.contains(token))) continue;
+        }
+        if (seenIds.add(savedRest.id)) {
+          candidates.add(savedRest);
+        }
+      }
+    }
+
     List<Restaurant> list = candidates.where((rest) {
-      // Category & Cuisine Filter
-      if (_selectedCategory == 'All') return true;
-      if (_selectedCategory == '🔥 Best Deals (25%+)') return rest.maxDiscountPercentage >= 25.0;
-      if (_selectedCategory == '📅 Pre-book Deals') {
-        return rest.tags.contains('Pre-book') ||
-            rest.platformOffers.values.any((o) => o.preBook.percentage > 0);
+      // 1. Deals & Booking Modes (AND across selected deal toggles)
+      for (final mode in _filters.dealModes) {
+        if (mode == 'saved' && !_savedIds.contains(rest.id)) return false;
+        if (mode == 'open_now' &&
+            rest.isOpenNow != true &&
+            !rest.tags.any((t) => t.toLowerCase() == 'open now')) {
+          return false;
+        }
+        if (mode == 'discount_25' && rest.maxDiscountPercentage < 25.0) return false;
+        if (mode == 'discount_40' && rest.maxDiscountPercentage < 40.0) return false;
+        if (mode == 'prebook' &&
+            !rest.tags.contains('Pre-book') &&
+            !rest.platformOffers.values.any((o) => o.preBook.percentage > 0)) {
+          return false;
+        }
+        if (mode == 'walkin' &&
+            !rest.tags.contains('Walk-in') &&
+            !rest.platformOffers.values.any((o) => o.walkIn.percentage > 0)) {
+          return false;
+        }
+        if (mode == 'prime' &&
+            !rest.tags.any((t) => t.toLowerCase().contains('prime')) &&
+            !rest.platformOffers.containsKey('eazydiner')) {
+          return false;
+        }
       }
-      if (_selectedCategory == '🚶 Walk-in Offers') {
-        return rest.tags.contains('Walk-in') ||
-            rest.platformOffers.values.any((o) => o.walkIn.percentage > 0);
+
+      // 2. Minimum Rating
+      if (_filters.minRating != null && rest.rating < _filters.minRating!) {
+        return false;
       }
-      if (_selectedCategory == '🍛 North Indian') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
-        return text.contains('north indian') ||
-            text.contains('punjabi') ||
-            text.contains('thali') ||
-            text.contains('mughlai') ||
-            text.contains('tandoor');
+
+      // 3. Cost for Two (OR across selected cost brackets)
+      if (_filters.costBuckets.isNotEmpty) {
+        final cost = rest.priceForTwo;
+        final matchesCost = _filters.costBuckets.any((bucket) {
+          if (bucket == 'budget') return cost > 0 && cost < 1000.0;
+          if (bucket == 'mid') return cost >= 1000.0 && cost <= 2000.0;
+          if (bucket == 'luxury') return cost > 2000.0 || (cost >= 2000.0);
+          return true;
+        });
+        if (!matchesCost) return false;
       }
-      if (_selectedCategory == '🍜 Chinese & Asian') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
-        return text.contains('chinese') ||
-            text.contains('asian') ||
-            text.contains('noodles') ||
-            text.contains('dim sum') ||
-            text.contains('momos') ||
-            text.contains('oriental');
+
+      // 4. Dietary & Vibes (OR across selected vibes)
+      if (_filters.vibes.isNotEmpty) {
+        if (!_filters.vibes.any((v) => _matchesVibe(rest, v))) return false;
       }
-      if (_selectedCategory == '🍕 Fast Food & Pizza') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
-        return text.contains('fast food') ||
-            text.contains('pizza') ||
-            text.contains('burger') ||
-            text.contains('sandwich') ||
-            text.contains('roll') ||
-            text.contains('wrap') ||
-            text.contains('street food');
-      }
-      if (_selectedCategory == '🥘 South Indian') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.tags.join(" ")}'.toLowerCase();
-        return text.contains('south indian') ||
-            text.contains('dosa') ||
-            text.contains('idli') ||
-            text.contains('uttapam') ||
-            text.contains('vada') ||
-            text.contains('sambhar');
-      }
-      if (_selectedCategory == '☕ Cafes & Desserts') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.area} ${rest.tags.join(" ")}'.toLowerCase();
-        return rest.tags.contains('Cafe') ||
-            text.contains('cafe') ||
-            text.contains('coffee') ||
-            text.contains('bakery') ||
-            text.contains('bistro') ||
-            text.contains('tea') ||
-            text.contains('dessert') ||
-            text.contains('waffle') ||
-            text.contains('ice cream') ||
-            text.contains('cake');
-      }
-      if (_selectedCategory == '🍻 Pubs & Bars') {
-        final text = '${rest.name} ${rest.cuisine} ${rest.area} ${rest.tags.join(" ")}'.toLowerCase();
-        return rest.tags.contains('Pub & Drinks') ||
-            rest.tags.contains('Nightlife') ||
-            text.contains('pub') ||
-            text.contains('bar') ||
-            text.contains('brew') ||
-            text.contains('club') ||
-            text.contains('lounge') ||
-            text.contains('beer') ||
-            text.contains('nightlife');
+
+      // 5. Cuisines (OR across selected cuisines)
+      if (_filters.cuisines.isNotEmpty) {
+        if (!_filters.cuisines.any((c) => _matchesCuisine(rest, c))) return false;
       }
 
       return true;
     }).toList();
 
-    // Apply Sorting
+    // Apply All 6 Sort Modes
     switch (_selectedSort) {
       case 'discount':
         list.sort((a, b) {
@@ -652,20 +849,36 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           return b.maxDiscountPercentage.compareTo(a.maxDiscountPercentage);
         });
         break;
-      case 'rating':
+      case 'rating_desc':
         list.sort((a, b) {
           final cmp = b.rating.compareTo(a.rating);
           if (cmp != 0) return cmp;
           return b.reviewsCount.compareTo(a.reviewsCount);
         });
         break;
-      case 'price':
+      case 'rating_asc':
         list.sort((a, b) {
-          final pa = a.priceForTwo > 0 ? a.priceForTwo : 9999.0;
-          final pb = b.priceForTwo > 0 ? b.priceForTwo : 9999.0;
+          final cmp = a.rating.compareTo(b.rating);
+          if (cmp != 0) return cmp;
+          return a.reviewsCount.compareTo(b.reviewsCount);
+        });
+        break;
+      case 'price_asc':
+        list.sort((a, b) {
+          final pa = a.priceForTwo > 0 ? a.priceForTwo : 99999.0;
+          final pb = b.priceForTwo > 0 ? b.priceForTwo : 99999.0;
           final cmp = pa.compareTo(pb);
           if (cmp != 0) return cmp;
           return b.maxDiscountPercentage.compareTo(a.maxDiscountPercentage);
+        });
+        break;
+      case 'price_desc':
+        list.sort((a, b) {
+          final pa = a.priceForTwo > 0 ? a.priceForTwo : 0.0;
+          final pb = b.priceForTwo > 0 ? b.priceForTwo : 0.0;
+          final cmp = pb.compareTo(pa);
+          if (cmp != 0) return cmp;
+          return b.rating.compareTo(a.rating);
         });
         break;
     }
@@ -702,6 +915,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           userLng: _userLng,
           restaurantLat: restaurant.lat,
           restaurantLng: restaurant.lng,
+          restaurant: restaurant,
         ),
       ),
     );
@@ -775,8 +989,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
             onPressed: _showLocationPickerSheet,
           ),
           IconButton(
-            icon: const Icon(Icons.account_balance_wallet_outlined),
-            tooltip: 'Connected Accounts & Credits',
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Settings & Accounts',
             onPressed: () async {
               HapticFeedback.lightImpact();
               await Navigator.push(
@@ -895,83 +1109,127 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                     ),
                   ),
 
-                // Smart Sorting Pills Row
+                // Compact Sort & Filters Action Bar (District / Swiggy Dineout / EazyDiner style)
                 Padding(
-                  padding: const EdgeInsets.only(top: 4, bottom: 2),
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                          margin: const EdgeInsets.only(right: 6),
-                          decoration: BoxDecoration(
-                            color: isDark ? Colors.white.withValues(alpha: 0.06) : Colors.black.withValues(alpha: 0.05),
-                            borderRadius: BorderRadius.circular(8),
+                        // Sort Button
+                        OutlinedButton.icon(
+                          onPressed: _openSortSheet,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _selectedSort != 'distance'
+                                ? const Color(0xFF0D8F4F)
+                                : (isDark ? Colors.white : Colors.black87),
+                            backgroundColor: _selectedSort != 'distance'
+                                ? const Color(0xFF0D8F4F).withValues(alpha: 0.1)
+                                : (isDark ? const Color(0xFF1E1E1E) : Colors.white),
+                            side: BorderSide(
+                              color: _selectedSort != 'distance'
+                                  ? const Color(0xFF0D8F4F)
+                                  : Colors.grey.withValues(alpha: 0.35),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
-                          child: Row(
+                          icon: const Icon(Icons.swap_vert_rounded, size: 16),
+                          label: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.tune_rounded, size: 13, color: isDark ? Colors.white60 : Colors.black54),
-                              const SizedBox(width: 4),
                               Text(
-                                'SORT',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.5,
-                                  color: isDark ? Colors.white60 : Colors.black54,
-                                ),
+                                _selectedSort == 'distance'
+                                    ? 'Sort'
+                                    : (DiscoveryFilters.sortLabels[_selectedSort] ?? 'Sort'),
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                               ),
+                              const SizedBox(width: 2),
+                              const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
                             ],
                           ),
                         ),
-                        _buildSortChip('discount', '⚡ Highest Discount', isDark),
-                        const SizedBox(width: 6),
-                        _buildSortChip('distance', '📍 Nearest', isDark),
-                        const SizedBox(width: 6),
-                        _buildSortChip('rating', '⭐ Top Rated', isDark),
-                        const SizedBox(width: 6),
-                        _buildSortChip('price', '₹ Cost (Low)', isDark),
+                        const SizedBox(width: 8),
+
+                        // Filters Button
+                        OutlinedButton.icon(
+                          onPressed: _openFiltersSheet,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: !_filters.isEmpty
+                                ? const Color(0xFF0D8F4F)
+                                : (isDark ? Colors.white : Colors.black87),
+                            backgroundColor: !_filters.isEmpty
+                                ? const Color(0xFF0D8F4F).withValues(alpha: 0.1)
+                                : (isDark ? const Color(0xFF1E1E1E) : Colors.white),
+                            side: BorderSide(
+                              color: !_filters.isEmpty
+                                  ? const Color(0xFF0D8F4F)
+                                  : Colors.grey.withValues(alpha: 0.35),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.tune_rounded, size: 16),
+                          label: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'Filters',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                              ),
+                              if (_filters.activeCount > 0) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF0D8F4F),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '${_filters.activeCount}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+
+                        // Removable Active Filter Chips
+                        for (final chip in _filters.activeChips) ...[
+                          const SizedBox(width: 6),
+                          InputChip(
+                            label: Text(chip.label, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                            deleteIcon: const Icon(Icons.close_rounded, size: 14),
+                            onDeleted: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _filters = _filters.removeChip(chip.group, chip.key));
+                              _applyFilters();
+                            },
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            backgroundColor: const Color(0xFF0D8F4F).withValues(alpha: 0.12),
+                            side: BorderSide(color: const Color(0xFF0D8F4F).withValues(alpha: 0.3)),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ),
 
-                // Category & Cuisine Chips Filter
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  child: Row(
-                    children: _categories.map((category) {
-                      final isSelected = _selectedCategory == category;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: FilterChip(
-                          label: Text(category),
-                          selected: isSelected,
-                          selectedColor: const Color(0xFF0D8F4F).withValues(alpha: 0.2),
-                          checkmarkColor: const Color(0xFF0D8F4F),
-                          labelStyle: TextStyle(
-                            color: isSelected
-                                ? const Color(0xFF0D8F4F)
-                                : (isDark ? Colors.white70 : Colors.black87),
-                            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                            fontSize: 12,
-                          ),
-                          onSelected: (_) => _onCategorySelected(category),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-
                 // Active Filter Status / Results Count
                 if ((_allRestaurants.isNotEmpty || _filteredRestaurants.isNotEmpty || _isLiveSearching) &&
-                    (_searchController.text.trim().isNotEmpty || _selectedCategory != 'All' || _selectedSort != 'distance'))
+                    (_searchController.text.trim().isNotEmpty || !_filters.isEmpty || _selectedSort != 'distance'))
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                     child: Row(
                       children: [
                         const Icon(
@@ -1013,7 +1271,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                             _liveSearchResults = [];
                             _activeLiveSearchQuery = '';
                             _isLiveSearching = false;
-                            _selectedCategory = 'All';
+                            _filters = DiscoveryFilters.empty;
                             _selectedSort = 'distance';
                             _applyFilters();
                           },
@@ -1222,23 +1480,45 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         );
       }
 
+      final isSavedCategory = _filters.dealModes.contains('saved') && _filters.activeCount == 1;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 80),
-          const Icon(Icons.restaurant_menu, size: 48, color: Colors.grey),
+          Icon(
+            isSavedCategory ? Icons.favorite_border_rounded : Icons.restaurant_menu,
+            size: 52,
+            color: isSavedCategory ? const Color(0xFFE23744) : Colors.grey,
+          ),
           const SizedBox(height: 12),
           Center(
             child: Text(
-              'No restaurants found in this category',
+              isSavedCategory ? 'No saved spots yet' : 'No restaurants match these filters',
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
           const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 32),
+            child: Center(
+              child: Text(
+                isSavedCategory
+                    ? 'Tap the heart icon on any restaurant to save it to your dining wishlist'
+                    : 'Try clearing some filters or adjusting your sort criteria',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: isDark ? Colors.white54 : Colors.black45),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
           Center(
-            child: Text(
-              'Try selecting another category or searching above',
-              style: TextStyle(color: isDark ? Colors.white54 : Colors.black45),
+            child: FilledButton.icon(
+              onPressed: () {
+                setState(() => _filters = DiscoveryFilters.empty);
+                _applyFilters();
+              },
+              icon: const Icon(Icons.explore_outlined, size: 18),
+              label: Text(isSavedCategory ? 'Explore Nearby Deals' : 'Clear All Filters'),
             ),
           ),
         ],
@@ -1248,13 +1528,31 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     final hasExactMatch = query.isEmpty ||
         _filteredRestaurants.any((r) => r.name.toLowerCase() == query.toLowerCase());
     final showCompareFooter = query.isNotEmpty && !hasExactMatch;
+    final topSteals = (query.isEmpty && _filters.isEmpty && _selectedSort == 'distance')
+        ? (_filteredRestaurants
+                .where((r) => r.maxDiscountPercentage >= 15.0 || r.isTrending)
+                .toList()
+              ..sort((a, b) {
+                final cmp = b.maxDiscountPercentage.compareTo(a.maxDiscountPercentage);
+                if (cmp != 0) return cmp;
+                return b.rating.compareTo(a.rating);
+              }))
+            .take(6)
+            .toList()
+        : <Restaurant>[];
+    final showSpotlight = topSteals.isNotEmpty;
+    final listOffset = showSpotlight ? 1 : 0;
 
     return ListView.builder(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-      itemCount: _filteredRestaurants.length + (showCompareFooter ? 1 : 0),
+      itemCount: _filteredRestaurants.length + listOffset + (showCompareFooter ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index == _filteredRestaurants.length && showCompareFooter) {
+        if (showSpotlight && index == 0) {
+          return _buildTopStealsCarousel(topSteals, isDark);
+        }
+        final restIndex = index - listOffset;
+        if (restIndex == _filteredRestaurants.length && showCompareFooter) {
           return Container(
             margin: const EdgeInsets.only(top: 4, bottom: 12),
             decoration: BoxDecoration(
@@ -1322,9 +1620,213 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           );
         }
 
-        final restaurant = _filteredRestaurants[index];
+        final restaurant = _filteredRestaurants[restIndex];
         return _buildRestaurantCard(restaurant);
       },
+    );
+  }
+
+  Widget _buildTopStealsCarousel(List<Restaurant> steals, bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14, top: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.local_fire_department_rounded, size: 18, color: Color(0xFFF59E0B)),
+              const SizedBox(width: 6),
+              const Text(
+                "Today's Top Steals",
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, letterSpacing: -0.2),
+              ),
+              const Spacer(),
+              InkWell(
+                onTap: () {
+                  setState(() {
+                    _filters = _filters.copyWith(
+                      dealModes: {..._filters.dealModes, 'discount_25'},
+                    );
+                  });
+                  _applyFilters();
+                },
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    'All 25%+ Deals →',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF0D8F4F),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 172,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: steals.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final rest = steals[i];
+                final pct = rest.maxDiscountPercentage.toInt();
+                final isSaved = _savedIds.contains(rest.id);
+                final accent = RestaurantRepository.cuisineColor(rest.cuisine);
+                return SizedBox(
+                  width: 218,
+                  child: InkWell(
+                    onTap: () => _openRestaurant(rest),
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF1A2229) : Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: const Color(0xFF0D8F4F).withValues(alpha: isDark ? 0.35 : 0.22),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Stack(
+                            children: [
+                              RestaurantImageBox(
+                                imageUrl: rest.imageUrl,
+                                emoji: rest.iconEmoji,
+                                accentColor: accent,
+                                width: 218,
+                                height: 84,
+                                borderRadius: BorderRadius.zero,
+                              ),
+                              Positioned.fill(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        Colors.black.withValues(alpha: 0.35),
+                                        Colors.transparent,
+                                        Colors.black.withValues(alpha: 0.45),
+                                      ],
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (pct > 0)
+                                Positioned(
+                                  top: 8,
+                                  left: 8,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0D8F4F),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'UP TO $pct% OFF',
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              Positioned(
+                                top: 6,
+                                right: 6,
+                                child: GestureDetector(
+                                  onTap: () => _toggleBookmark(rest),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: const BoxDecoration(
+                                      color: Colors.black45,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      isSaved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                                      size: 16,
+                                      color: isSaved ? const Color(0xFFE23744) : Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    rest.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    rest.area.isNotEmpty ? rest.area : rest.cuisine,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isDark ? Colors.white60 : Colors.black54,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Row(
+                                    children: [
+                                      if (rest.rating > 0) ...[
+                                        const Icon(Icons.star_rounded, size: 13, color: Color(0xFFF59E0B)),
+                                        const SizedBox(width: 2),
+                                        Text(
+                                          rest.rating.toStringAsFixed(1),
+                                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                        ),
+                                      ],
+                                      const Spacer(),
+                                      if (rest.priceForTwo > 0)
+                                        Text(
+                                          '₹${rest.priceForTwo.toInt()} for 2',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: isDark ? Colors.white70 : Colors.black54,
+                                          ),
+                                        )
+                                      else if (rest.distanceKm > 0)
+                                        Text(
+                                          _formatDistance(rest.distanceKm),
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            color: isDark ? Colors.white60 : Colors.black54,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1346,69 +1848,16 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     );
   }
 
-  Widget _buildSortChip(String sortKey, String label, bool isDark) {
-    final isSelected = _selectedSort == sortKey;
-    return InkWell(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        if (_selectedSort != sortKey) {
-          setState(() {
-            _selectedSort = sortKey;
-          });
-          _applyFilters();
-        }
-      },
-      borderRadius: BorderRadius.circular(20),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? const Color(0xFF0D8F4F)
-              : (isDark ? const Color(0xFF1E1E1E) : Colors.grey.shade200),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected
-                ? const Color(0xFF0D8F4F)
-                : (isDark ? Colors.white12 : Colors.black12),
-            width: 1,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: const Color(0xFF0D8F4F).withValues(alpha: 0.35),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isSelected) ...[
-              const Icon(Icons.check, size: 12, color: Colors.white),
-              const SizedBox(width: 4),
-            ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                color: isSelected
-                    ? Colors.white
-                    : (isDark ? Colors.white70 : Colors.black87),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildRestaurantCard(Restaurant restaurant) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final gradientColor = RestaurantRepository.cuisineColor(restaurant.cuisine);
+    final cardPhotos = <String>{
+      if (restaurant.imageUrl != null && restaurant.imageUrl!.startsWith('http')) restaurant.imageUrl!,
+      ...restaurant.galleryImages.where((u) => u.startsWith('http')),
+    }.toList();
+    final hasPhoto = cardPhotos.isNotEmpty;
+    final isSaved = _savedIds.contains(restaurant.id);
+    final maxPct = restaurant.maxDiscountPercentage.toInt();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -1426,60 +1875,76 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         borderRadius: BorderRadius.circular(18),
         clipBehavior: Clip.antiAlias,
         color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        child: InkWell(
-          onTap: () => _openRestaurant(restaurant),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Rich Styled Cuisine Header Banner
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      gradientColor,
-                      gradientColor.withValues(alpha: 0.8),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Swipeable Photo Carousel Header (swipe left/right across all venue photos right on Home)
+            if (hasPhoto)
+              CardPhotoCarousel(
+                images: cardPhotos,
+                emoji: restaurant.iconEmoji,
+                accentColor: gradientColor,
+                height: 156,
+                onTap: () => _openRestaurant(restaurant),
+                topLeftBadge: maxPct > 0
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0D8F4F),
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+                        ),
+                        child: Text(
+                          'UP TO $maxPct% OFF',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      )
+                    : null,
+                topRightOverlay: InkWell(
+                  onTap: () => _toggleBookmark(restaurant),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: const BoxDecoration(
+                      color: Colors.black45,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isSaved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      size: 18,
+                      color: isSaved ? const Color(0xFFE23744) : Colors.white,
+                    ),
                   ),
                 ),
-                child: Row(
+                bottomContent: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        restaurant.iconEmoji,
-                        style: const TextStyle(fontSize: 24),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             restaurant.name,
                             style: const TextStyle(
                               color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16.5,
+                              shadows: [Shadow(color: Colors.black54, blurRadius: 4)],
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           Text(
                             restaurant.cuisine,
                             style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.85),
+                              color: Colors.white.withValues(alpha: 0.9),
                               fontSize: 12,
                             ),
                             maxLines: 1,
@@ -1489,7 +1954,6 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // Rating Badge
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                       decoration: BoxDecoration(
@@ -1500,7 +1964,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            restaurant.rating > 0 ? restaurant.rating.toString() : '4.3',
+                            restaurant.rating > 0 ? restaurant.rating.toStringAsFixed(1) : '4.3',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 11,
@@ -1514,10 +1978,111 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                     ),
                   ],
                 ),
+              )
+            else
+              InkWell(
+                onTap: () => _openRestaurant(restaurant),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        gradientColor,
+                        gradientColor.withValues(alpha: 0.8),
+                      ],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          restaurant.iconEmoji,
+                          style: const TextStyle(fontSize: 24),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              restaurant.name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              restaurant.cuisine,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.85),
+                                fontSize: 12,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: () => _toggleBookmark(restaurant),
+                        borderRadius: BorderRadius.circular(20),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            isSaved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                            size: 20,
+                            color: isSaved ? const Color(0xFFE23744) : Colors.white70,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0D8F4F),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              restaurant.rating > 0 ? restaurant.rating.toStringAsFixed(1) : '4.3',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            const Icon(Icons.star, color: Colors.white, size: 10),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
 
-              // Bottom Details & Platform Offer Preview
-              Padding(
+            // Bottom Details & Platform Offer Preview
+            InkWell(
+              onTap: () => _openRestaurant(restaurant),
+              child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                 child: Column(
                   children: [
@@ -1536,6 +2101,64 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (restaurant.isOpenNow != null) ...[
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: restaurant.isOpenNow!
+                                  ? const Color(0xFF0D8F4F).withValues(alpha: 0.12)
+                                  : Colors.red.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: restaurant.isOpenNow!
+                                        ? const Color(0xFF0D8F4F)
+                                        : Colors.redAccent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  restaurant.isOpenNow! ? 'Open' : 'Closed',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: restaurant.isOpenNow!
+                                        ? const Color(0xFF0D8F4F)
+                                        : Colors.redAccent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (restaurant.priceForTwo > 0) ...[
+                          Container(
+                            margin: EdgeInsets.only(right: restaurant.distanceKm > 0 ? 6 : 0),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.07)
+                                  : Colors.black.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '₹${restaurant.priceForTwo.toInt()} for 2',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? Colors.white70 : Colors.black87,
+                              ),
+                            ),
+                          ),
+                        ],
                         if (restaurant.distanceKm > 0) ...[
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1749,8 +2372,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                   ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

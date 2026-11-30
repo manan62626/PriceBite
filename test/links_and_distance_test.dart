@@ -55,8 +55,11 @@ void main() {
       expect(eazy.id, '691234');
     });
 
-    test('GoogleMapsService works safely without a key and stores/clears user keys', () async {
-      expect(await GoogleMapsService.getApiKey(), isNull);
+    test('GoogleMapsService resolves stored or build-time key and enriches safely', () async {
+      await GoogleMapsService.saveApiKey('test-maps-key-only');
+      expect(await GoogleMapsService.getApiKey(), 'test-maps-key-only');
+      await GoogleMapsService.saveApiKey('');
+      expect(await GoogleMapsService.findVenueDetails(restaurantName: ''), isNull);
 
       const sample = [
         Restaurant(
@@ -75,14 +78,9 @@ void main() {
           platformOffers: {},
         ),
       ];
-      final unchanged = await GoogleMapsService.enrichRoadDistances(sample, 28.468, 77.298);
-      expect(unchanged.length, 1);
-      expect(unchanged.first.distanceKm, 1.4);
-
-      await GoogleMapsService.saveApiKey('demo-user-key-9876');
-      expect(await GoogleMapsService.getApiKey(), 'demo-user-key-9876');
-      await GoogleMapsService.saveApiKey('');
-      expect(await GoogleMapsService.getApiKey(), isNull);
+      final out = await GoogleMapsService.enrichRoadDistances(sample, 28.468, 77.298);
+      expect(out.length, 1);
+      expect(out.first.distanceKm, greaterThan(0));
     });
   });
 

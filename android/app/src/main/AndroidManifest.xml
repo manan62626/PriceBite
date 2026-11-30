@@ -45,6 +45,23 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
             </intent-filter>
+            <!-- PriceBite custom scheme deep links (pricebite://restaurant?...) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pricebite" android:host="restaurant" />
+            </intent-filter>
+            <!-- Shareable HTTPS restaurant links (https://manan62626.github.io/PriceBite/...) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="manan62626.github.io"
+                    android:pathPrefix="/PriceBite" />
+            </intent-filter>
         </activity>
         <meta-data
             android:name="flutterEmbedding"

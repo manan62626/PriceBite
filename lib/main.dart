@@ -6,10 +6,12 @@ import 'models/saved_dine_out_comparison.dart';
 import 'screens/dine_out_history_screen.dart';
 import 'screens/home_restaurants_screen.dart';
 import 'screens/live_compare_screen.dart';
+import 'screens/saved_restaurants_screen.dart';
 import 'services/app_update_service.dart';
 import 'services/history_storage_service.dart';
 import 'services/share_receiver_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/pricebite_logo.dart';
 import 'widgets/update_dialog.dart';
 
 void main() {
@@ -101,8 +103,8 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
   int _currentIndex = 0;
   final HistoryStorageService _storageService = const HistoryStorageService();
   StreamSubscription<PlatformLink>? _shareSub;
+  StreamSubscription<RestaurantDeepLink>? _deepLinkSub;
   Timer? _updateTimer;
-  UpdateCheckResult? _availableUpdate;
 
   @override
   void initState() {
@@ -113,25 +115,63 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
         ShareReceiverService.showSharedLinkSheet(context, link);
       }
     });
+    _deepLinkSub = ShareReceiverService.onDeepLinkReceived.listen(_openSharedRestaurant);
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final initialLink = await ShareReceiverService.getInitialSharedLink();
-      if (initialLink != null && mounted) {
-        ShareReceiverService.showSharedLinkSheet(context, initialLink);
+      final initialDeepLink = await ShareReceiverService.getInitialDeepLink();
+      if (initialDeepLink != null && mounted) {
+        _openSharedRestaurant(initialDeepLink);
+      } else {
+        final initialLink = await ShareReceiverService.getInitialSharedLink();
+        if (initialLink != null && mounted) {
+          ShareReceiverService.showSharedLinkSheet(context, initialLink);
+        }
       }
+      await _showPostUpdateMessageOnce();
     });
 
-    _updateTimer = Timer(const Duration(milliseconds: 1200), _checkUpdatesQuietly);
+    _updateTimer = Timer(const Duration(milliseconds: 900), _checkUpdatesQuietly);
+  }
+
+  void _openSharedRestaurant(RestaurantDeepLink link) {
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LiveCompareScreen(
+          restaurantId: link.restaurantId,
+          restaurantName: link.restaurantName,
+          restaurantEmoji: link.restaurantEmoji,
+          restaurantArea: link.area,
+          restaurantCity: link.city,
+          restaurantLat: link.lat,
+          restaurantLng: link.lng,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showPostUpdateMessageOnce() async {
+    final msg = await AppUpdateService.consumeJustUpdatedMessage();
+    if (msg != null && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(msg),
+            duration: const Duration(seconds: 3),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xFF0D8F4F),
+          ),
+        );
+    }
   }
 
   Future<void> _checkUpdatesQuietly() async {
     final res = await AppUpdateService.checkForUpdate();
     if (!mounted) return;
-    if (res.hasUpdate) {
-      setState(() => _availableUpdate = res);
-      if (!res.isSkipped) {
-        await AppUpdateDialog.showForUpdate(context, res);
-      }
+    if (res.hasUpdate && res.latestRelease != null) {
+      await AppUpdateDialog.showForUpdate(context, res);
     }
   }
 
@@ -139,6 +179,7 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
   void dispose() {
     _updateTimer?.cancel();
     _shareSub?.cancel();
+    _deepLinkSub?.cancel();
     super.dispose();
   }
 
@@ -156,26 +197,13 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
 
   @override
   Widget build(BuildContext context) {
-    final hasUpdate = _availableUpdate?.hasUpdate == true;
-
     return Scaffold(
       appBar: AppBar(
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primary,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.restaurant_rounded,
-                color: Colors.white,
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 8),
+            const PriceBiteLogo(size: 32),
+            const SizedBox(width: 10),
             const Text(
               'PriceBite',
               style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: -0.5),
@@ -183,21 +211,6 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Check for Updates',
-            onPressed: () {
-              if (hasUpdate && _availableUpdate != null) {
-                AppUpdateDialog.showForUpdate(context, _availableUpdate!);
-              } else {
-                AppUpdateDialog.checkManually(context);
-              }
-            },
-            icon: Badge(
-              isLabelVisible: hasUpdate,
-              backgroundColor: const Color(0xFF0D8F4F),
-              child: const Icon(Icons.system_update_rounded),
-            ),
-          ),
           IconButton(
             icon: Icon(widget.themeIcon),
             tooltip: widget.themeTooltip,
@@ -210,6 +223,7 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
         index: _currentIndex,
         children: [
           const HomeRestaurantsScreen(),
+          const SavedRestaurantsScreen(),
           DineOutHistoryScreen(
             storageService: _storageService,
             onReopenComparison: _onReopenComparison,
@@ -229,6 +243,11 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
             icon: Icon(Icons.explore_outlined),
             selectedIcon: Icon(Icons.explore_rounded),
             label: 'Restaurants',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.favorite_outline_rounded),
+            selectedIcon: Icon(Icons.favorite_rounded),
+            label: 'Saved',
           ),
           NavigationDestination(
             icon: Icon(Icons.history_rounded),

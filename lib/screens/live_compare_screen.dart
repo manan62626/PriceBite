@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -6,13 +7,19 @@ import '../core/models.dart';
 import '../core/pricing.dart';
 import '../core/state.dart';
 import '../models/dine_out_quote.dart';
+import '../models/restaurant_deal.dart' show Restaurant;
 import '../models/saved_dine_out_comparison.dart';
 import '../services/account_storage_service.dart';
 import '../services/app_launcher_service.dart';
+import '../services/google_maps_service.dart';
 import '../services/history_storage_service.dart';
 import '../services/nearby_service.dart';
 import '../services/offer_service.dart';
-import 'link_platforms_screen.dart';
+import '../services/restaurant_media_service.dart';
+import '../services/saved_restaurants_service.dart';
+import '../services/share_receiver_service.dart';
+import '../widgets/photo_gallery_viewer.dart';
+import '../widgets/restaurant_thumbnail.dart';
 
 class LiveCompareScreen extends StatefulWidget {
   final String restaurantId;
@@ -24,6 +31,7 @@ class LiveCompareScreen extends StatefulWidget {
   final double? userLng;
   final double? restaurantLat;
   final double? restaurantLng;
+  final Restaurant? restaurant;
 
   const LiveCompareScreen({
     super.key,
@@ -36,6 +44,7 @@ class LiveCompareScreen extends StatefulWidget {
     this.userLng,
     this.restaurantLat,
     this.restaurantLng,
+    this.restaurant,
   });
 
   @override
@@ -52,10 +61,14 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   bool _isLoading = false;
   bool _hasFetched = false;
   String? _fetchError;
-  bool _hasLinks = false;
   final Set<String> _recordedDeals = {};
   String _selectedCard = 'all';
   bool _hasEazyDinerPrime = false;
+  bool _isSaved = false;
+  RestaurantMediaBundle _media = const RestaurantMediaBundle();
+  GoogleVenueDetails? _venueDetails;
+  String? _venuePhone;
+  bool _showMenuPhotosTab = false;
   double? _resolvedLat;
   double? _resolvedLng;
   String _eazyCitySlug = '';
@@ -96,7 +109,279 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   @override
   void initState() {
     super.initState();
+    final rest = widget.restaurant;
+    if (rest != null) {
+      final seedGallery = <String>[
+        if (rest.imageUrl != null && rest.imageUrl!.isNotEmpty) rest.imageUrl!,
+        ...rest.galleryImages,
+      ];
+      _venuePhone = rest.phone;
+      _media = RestaurantMediaBundle(
+        venuePhotos: seedGallery.toSet().toList(),
+        menuPhotos: rest.menuImages,
+        phoneNumber: rest.phone,
+      );
+    }
+    _loadSavedState();
     _checkLinks();
+  }
+
+  String? get _effectivePhone {
+    for (final candidate in [
+      _venuePhone,
+      _media.phoneNumber,
+      _venueDetails?.phoneNumber,
+      widget.restaurant?.phone,
+    ]) {
+      final first = (candidate ?? '').split(RegExp(r'[,;/|]')).first.trim();
+      if (first.isNotEmpty) return first;
+    }
+    return null;
+  }
+
+  Future<GoogleVenueDetails?> _loadVenueDetails() async {
+    if (_venueDetails != null) return _venueDetails;
+    try {
+      final details = await GoogleMapsService.findVenueDetails(
+        restaurantName: _parsedRestaurantQuery ?? widget.restaurantName,
+        area: widget.restaurantArea,
+        city: widget.restaurantCity,
+        biasLat: widget.restaurantLat ?? _resolvedLat ?? widget.userLat,
+        biasLng: widget.restaurantLng ?? _resolvedLng ?? widget.userLng,
+      ).timeout(const Duration(seconds: 4), onTimeout: () => null);
+      if (details != null && mounted) {
+        setState(() {
+          _venueDetails = details;
+          if ((_venuePhone ?? '').isEmpty && (details.phoneNumber ?? '').isNotEmpty) {
+            _venuePhone = details.phoneNumber;
+          }
+        });
+      }
+      return details;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadVenueMedia(List<PlatformLink> links, {bool forceRefresh = false}) async {
+    final rest = widget.restaurant;
+    final seedGallery = <String>[
+      if (rest?.imageUrl != null && rest!.imageUrl!.isNotEmpty) rest.imageUrl!,
+      ...?rest?.galleryImages,
+    ];
+    final bundle = await RestaurantMediaService.fetchForRestaurant(
+      restaurantId: widget.restaurantId,
+      links: links,
+      seedGallery: seedGallery,
+      seedMenu: rest?.menuImages ?? const [],
+      forceRefresh: forceRefresh,
+    );
+    if (!mounted) return;
+    setState(() {
+      _media = bundle;
+      if ((_venuePhone ?? '').isEmpty && (bundle.phoneNumber ?? '').isNotEmpty) {
+        _venuePhone = bundle.phoneNumber;
+      }
+      if (_showMenuPhotosTab && _media.menuPhotos.isEmpty && _media.venuePhotos.isNotEmpty) {
+        _showMenuPhotosTab = false;
+      }
+    });
+  }
+
+  Restaurant get _asRestaurant =>
+      widget.restaurant ??
+      Restaurant(
+        id: widget.restaurantId,
+        name: widget.restaurantName,
+        cuisine: 'Dining',
+        area: widget.restaurantArea ?? '',
+        city: widget.restaurantCity ?? '',
+        distanceKm: 0.0,
+        lat: _resolvedLat ?? widget.restaurantLat,
+        lng: _resolvedLng ?? widget.restaurantLng,
+        rating: 0.0,
+        priceForTwo: 0.0,
+        iconEmoji: widget.restaurantEmoji,
+        platformOffers: const {},
+      );
+
+  Future<void> _loadSavedState() async {
+    final ids = await SavedRestaurantsService.loadSavedIds();
+    if (mounted) {
+      setState(() => _isSaved = ids.contains(widget.restaurantId));
+    }
+  }
+
+  Future<void> _toggleSaved() async {
+    HapticFeedback.lightImpact();
+    final nowSaved = await SavedRestaurantsService.toggleSaved(_asRestaurant);
+    if (!mounted) return;
+    setState(() => _isSaved = nowSaved);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            nowSaved
+                ? 'Saved ${widget.restaurantName} to bookmarks'
+                : 'Removed ${widget.restaurantName} from bookmarks',
+          ),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+  }
+
+  Future<void> _openVenueDirections() async {
+    HapticFeedback.lightImpact();
+    final details = _venueDetails ?? await _loadVenueDetails();
+    final placeId = details?.placeId?.trim();
+    final destLat = details?.lat ?? widget.restaurantLat;
+    final destLng = details?.lng ?? widget.restaurantLng;
+    final destText = (details?.formattedAddress?.trim().isNotEmpty == true)
+        ? details!.formattedAddress!.trim()
+        : [
+            details?.name ?? widget.restaurantName,
+            widget.restaurantArea,
+            widget.restaurantCity,
+          ]
+            .whereType<String>()
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty && s != 'Nearby')
+            .join(', ');
+
+    final Uri uri;
+    if (placeId != null && placeId.isNotEmpty) {
+      uri = Uri.https('www.google.com', '/maps/dir/', {
+        'api': '1',
+        'destination': destText.isNotEmpty
+            ? destText
+            : ((destLat != null && destLng != null) ? '$destLat,$destLng' : widget.restaurantName),
+        'destination_place_id': placeId,
+        'travelmode': 'driving',
+      });
+    } else if (destLat != null && destLng != null) {
+      uri = Uri.https('www.google.com', '/maps/dir/', {
+        'api': '1',
+        'destination': '$destLat,$destLng',
+        'travelmode': 'driving',
+      });
+    } else {
+      uri = Uri.https('www.google.com', '/maps/dir/', {
+        'api': '1',
+        'destination': destText.isNotEmpty ? destText : widget.restaurantName,
+        'travelmode': 'driving',
+      });
+    }
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _callRestaurant() async {
+    HapticFeedback.lightImpact();
+    var phone = _effectivePhone;
+    if (phone == null) {
+      await _loadVenueDetails();
+      phone = _effectivePhone;
+    }
+    if (phone == null || phone.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Phone number not listed for ${widget.restaurantName}'),
+              duration: const Duration(seconds: 2),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+      }
+      return;
+    }
+    final dialNumber = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (dialNumber.length < 6) return;
+    await launchUrl(
+      Uri(scheme: 'tel', path: dialNumber),
+      mode: LaunchMode.externalApplication,
+    );
+  }
+
+  Future<void> _openVenueMaps({String suffix = ''}) async {
+    HapticFeedback.lightImpact();
+    final details = _venueDetails;
+    if (suffix.isEmpty && (details?.googleMapsUri ?? '').isNotEmpty) {
+      await launchUrl(
+        Uri.parse(details!.googleMapsUri!),
+        mode: LaunchMode.externalApplication,
+      );
+      return;
+    }
+    final query = [
+      details?.name ?? widget.restaurantName,
+      if (details?.formattedAddress != null && details!.formattedAddress!.isNotEmpty)
+        details.formattedAddress!
+      else ...[
+        widget.restaurantArea,
+        widget.restaurantCity,
+      ],
+      if (suffix.isNotEmpty) suffix,
+    ].whereType<String>().where((s) => s.trim().isNotEmpty && s != 'Nearby').join(' ');
+    final params = <String, String>{
+      'api': '1',
+      'query': query,
+      if (suffix.isEmpty && (details?.placeId ?? '').isNotEmpty)
+        'query_place_id': details!.placeId!,
+    };
+    final uri = Uri.https('www.google.com', '/maps/search/', params);
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _shareBestDeal() async {
+    HapticFeedback.lightImpact();
+    final validQuotes = _quotes.where((r) => r.quote != null).toList();
+    final location = [
+      widget.restaurantArea,
+      widget.restaurantCity,
+    ].whereType<String>().where((s) => s.trim().isNotEmpty && s != 'Nearby').join(', ');
+    final title = location.isNotEmpty ? '${widget.restaurantName} ($location)' : widget.restaurantName;
+
+    final shareUrl = ShareReceiverService.buildRestaurantShareUrl(
+      restaurantId: widget.restaurantId,
+      restaurantName: widget.restaurantName,
+      restaurantEmoji: widget.restaurantEmoji,
+      area: widget.restaurantArea,
+      city: widget.restaurantCity,
+      lat: _venueDetails?.lat ?? widget.restaurantLat,
+      lng: _venueDetails?.lng ?? widget.restaurantLng,
+    );
+
+    final String message;
+    if (validQuotes.isNotEmpty) {
+      final best = validQuotes.first.quote!;
+      final styleName = _styles[best.site]?.name ?? best.site.label;
+      final savedAmt = (best.bill - best.payNow).round();
+      message = '${widget.restaurantEmoji} $title\n'
+          'Best dining deal on PriceBite: Save ₹$savedAmt via $styleName (${best.offer.title})\n\n'
+          'Open ${widget.restaurantName} in PriceBite:\n$shareUrl';
+    } else {
+      message = '${widget.restaurantEmoji} Check out dining deals for $title on PriceBite!\n\n'
+          'Open ${widget.restaurantName} in PriceBite:\n$shareUrl';
+    }
+
+    final openedNativeChooser = await ShareReceiverService.shareText(
+      message,
+      subject: '$title on PriceBite',
+    );
+    if (!openedNativeChooser && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Restaurant link & deal copied to clipboard'),
+            duration: Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
   }
 
   Future<({double lat, double lng})?> _ensureLocation() async {
@@ -172,8 +457,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     _hasEazyDinerPrime = settings.hasEazyDinerPrime;
     await _ensureLocation();
     final links = await _offerService.loadLinks(widget.restaurantId);
-    if (mounted) setState(() => _hasLinks = links.isNotEmpty);
-    _fetchQuotes();
+    unawaited(_loadVenueDetails());
+    unawaited(_loadVenueMedia(links));
+    unawaited(_fetchQuotes());
   }
 
   Future<void> _toggleEazyDinerPrime() async {
@@ -275,10 +561,10 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       if (mounted) {
         setState(() {
           _quotes = results;
-          _hasLinks = updatedLinks.isNotEmpty;
           _isLoading = false;
           _hasFetched = true;
         });
+        _loadVenueMedia(updatedLinks, forceRefresh: true);
       }
     } catch (e) {
       if (mounted) {
@@ -288,23 +574,6 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         });
       }
     }
-  }
-
-  Future<void> _openLinkScreen() async {
-    await _ensureLocation();
-    if (!mounted) return;
-    final result = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => LinkPlatformsScreen(
-          restaurantId: widget.restaurantId,
-          restaurantName: _parsedRestaurantQuery ?? widget.restaurantName,
-          swiggyCity: _swiggyCity,
-          eazyCitySlug: _eazyCitySlug,
-        ),
-      ),
-    );
-    if (result == true || mounted) await _checkLinks();
   }
 
   Future<void> _launchApp(Site site) async {
@@ -477,13 +746,39 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Opening search for "${widget.restaurantName}" on ${style.name}...'),
+            content: Text('Opening "${widget.restaurantName}" on ${style.name}...'),
             backgroundColor: style.color,
             behavior: SnackBarBehavior.floating,
           ),
         );
       }
-      await _searchOnPlatform(site);
+      final cleanQuery = (_parsedRestaurantQuery != null && _parsedRestaurantQuery!.isNotEmpty)
+          ? _parsedRestaurantQuery!
+          : widget.restaurantName;
+      final q = Uri.encodeComponent(cleanQuery);
+      if (site == Site.magicpin) {
+        if (!mounted) return;
+        await AppLauncherService.openPlatformPayBill(
+          context: context,
+          platformName: 'Magicpin',
+          deepLinkUrl: 'magicpin://search?query=$q',
+          webFallbackUrl: 'https://magicpin.in/search?query=$q',
+        );
+      } else {
+        final url = switch (site) {
+          Site.swiggy => _swiggyCity.isNotEmpty
+              ? 'https://www.swiggy.com/dineout/$_swiggyCity'
+              : 'https://www.swiggy.com/dineout',
+          Site.district => 'https://www.district.in/search?tab=dining&q=$q',
+          Site.eazydiner => _eazyCitySlug.isNotEmpty
+              ? 'https://www.eazydiner.com/$_eazyCitySlug/restaurants?q=$q'
+              : 'https://www.eazydiner.com/search?q=$q',
+          Site.magicpin => 'https://magicpin.in/search?query=$q',
+        };
+        try {
+          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        } catch (_) {}
+      }
       return;
     }
 
@@ -671,6 +966,357 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
   }
 
+  Future<void> _openVenuePhotosOrMenu({bool preferMenu = false}) async {
+    HapticFeedback.lightImpact();
+    final imgs = preferMenu
+        ? (_media.menuPhotos.isNotEmpty ? _media.menuPhotos : _media.venuePhotos)
+        : (_media.venuePhotos.isNotEmpty ? _media.venuePhotos : _media.menuPhotos);
+    if (imgs.isNotEmpty) {
+      final isMenuShowing = preferMenu && _media.menuPhotos.isNotEmpty;
+      await PhotoGalleryViewer.open(
+        context,
+        imageUrls: imgs,
+        title: widget.restaurantName,
+        subtitle: isMenuShowing ? 'Menu Cards' : 'Restaurant Photos',
+      );
+      return;
+    }
+    await _openVenueMaps(suffix: preferMenu ? 'menu photos' : 'photos');
+  }
+
+  Widget _buildVenueOverviewStrip(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final rest = widget.restaurant;
+    final subtitleParts = [
+      if (rest != null && rest.cuisine.isNotEmpty) rest.cuisine,
+      if ((widget.restaurantArea ?? '').trim().isNotEmpty && widget.restaurantArea != 'Nearby')
+        widget.restaurantArea!.trim(),
+      if ((widget.restaurantCity ?? '').trim().isNotEmpty) widget.restaurantCity!.trim(),
+    ];
+
+    final hasPhotos = _media.venuePhotos.isNotEmpty;
+    final hasMenus = _media.menuPhotos.isNotEmpty;
+    final effectiveOpenNow = _venueDetails?.openNow ?? rest?.isOpenNow;
+    final effectivePhone = _effectivePhone;
+    final mergedHighlights = <String>{
+      ..._media.highlights,
+      ...?_venueDetails?.attributes,
+    }.take(5).toList();
+    final addressLine = (_venueDetails?.formattedAddress?.trim().isNotEmpty == true)
+        ? _venueDetails!.formattedAddress!.trim()
+        : (subtitleParts.isNotEmpty ? subtitleParts.join(' • ') : 'Dining & Reservations');
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(
+          bottom: BorderSide(
+            color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.06),
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    addressLine,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDark ? Colors.white70 : Colors.black54,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (effectiveOpenNow != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: effectiveOpenNow
+                          ? const Color(0xFF0D8F4F).withValues(alpha: 0.14)
+                          : Colors.redAccent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      effectiveOpenNow ? '🟢 Open Now' : '🔴 Closed',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: effectiveOpenNow ? const Color(0xFF0D8F4F) : Colors.redAccent,
+                      ),
+                    ),
+                  ),
+                ],
+                if (rest != null && rest.priceForTwo > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.black.withValues(alpha: 0.05),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '₹${rest.priceForTwo.toInt()} for 2',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+                if (rest != null && rest.rating > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0D8F4F),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          rest.rating.toStringAsFixed(1),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        const Icon(Icons.star_rounded, size: 11, color: Colors.white),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (mergedHighlights.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: mergedHighlights.map((hl) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.06)
+                          : Colors.black.withValues(alpha: 0.045),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      hl,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.white70 : Colors.black87,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildVenueActionPill(
+                  icon: Icons.directions_rounded,
+                  label: 'Directions',
+                  color: const Color(0xFF0D8F4F),
+                  onTap: _openVenueDirections,
+                  isDark: isDark,
+                ),
+                const SizedBox(width: 8),
+                _buildVenueActionPill(
+                  icon: Icons.call_rounded,
+                  label: effectivePhone != null ? 'Call • $effectivePhone' : 'Call',
+                  color: const Color(0xFF0891B2),
+                  onTap: _callRestaurant,
+                  isDark: isDark,
+                ),
+                const SizedBox(width: 8),
+                _buildVenueActionPill(
+                  icon: Icons.restaurant_menu_rounded,
+                  label: hasMenus ? 'Menu (${_media.menuPhotos.length})' : 'Menu & Photos',
+                  color: const Color(0xFFFC8019),
+                  onTap: () => _openVenuePhotosOrMenu(preferMenu: true),
+                  isDark: isDark,
+                ),
+                const SizedBox(width: 8),
+                _buildVenueActionPill(
+                  icon: Icons.photo_library_outlined,
+                  label: hasPhotos ? 'Gallery (${_media.venuePhotos.length})' : 'Photos',
+                  color: const Color(0xFF8A2BE2),
+                  onTap: () => _openVenuePhotosOrMenu(preferMenu: false),
+                  isDark: isDark,
+                ),
+                const SizedBox(width: 8),
+                _buildVenueActionPill(
+                  icon: Icons.reviews_outlined,
+                  label: 'Reviews',
+                  color: const Color(0xFFF59E0B),
+                  onTap: () => _openVenueMaps(suffix: 'reviews'),
+                  isDark: isDark,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVenueMediaGallery(BuildContext context) {
+    final hasPhotos = _media.venuePhotos.isNotEmpty;
+    final hasMenus = _media.menuPhotos.isNotEmpty;
+    if (!hasPhotos && !hasMenus) return const SizedBox.shrink();
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final activeGallery = (_showMenuPhotosTab && hasMenus)
+        ? _media.menuPhotos
+        : (hasPhotos ? _media.venuePhotos : _media.menuPhotos);
+    final isShowingMenu = (_showMenuPhotosTab && hasMenus) || !hasPhotos;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1A2229) : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.collections_outlined, size: 16, color: Color(0xFF0D8F4F)),
+              const SizedBox(width: 6),
+              const Text(
+                'Photos & Menu',
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+              ),
+              const Spacer(),
+              if (hasPhotos && hasMenus) ...[
+                ChoiceChip(
+                  label: Text('Photos (${_media.venuePhotos.length})', style: const TextStyle(fontSize: 11)),
+                  selected: !_showMenuPhotosTab,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  selectedColor: const Color(0xFF0D8F4F).withValues(alpha: 0.18),
+                  onSelected: (_) => setState(() => _showMenuPhotosTab = false),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  label: Text('Menu (${_media.menuPhotos.length})', style: const TextStyle(fontSize: 11)),
+                  selected: _showMenuPhotosTab,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  selectedColor: const Color(0xFF0D8F4F).withValues(alpha: 0.18),
+                  onSelected: (_) => setState(() => _showMenuPhotosTab = true),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 114,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: activeGallery.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (ctx, i) {
+                return GestureDetector(
+                  onTap: () => PhotoGalleryViewer.open(
+                    context,
+                    imageUrls: activeGallery,
+                    initialIndex: i,
+                    title: widget.restaurantName,
+                    subtitle: isShowingMenu ? 'Menu Cards' : 'Photos',
+                  ),
+                  child: Stack(
+                    children: [
+                      RestaurantImageBox(
+                        imageUrl: activeGallery[i],
+                        emoji: widget.restaurantEmoji,
+                        accentColor: const Color(0xFF0D8F4F),
+                        width: isShowingMenu ? 92 : 154,
+                        height: 114,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.zoom_out_map_rounded, size: 12, color: Colors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVenueActionPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+    required bool isDark,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: isDark ? 0.16 : 0.09),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: color.withValues(alpha: 0.28)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: isDark ? Colors.white : Colors.black87,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -684,14 +1330,23 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         ),
         actions: [
           IconButton(
-            icon: Icon(_hasLinks ? Icons.link : Icons.add_link),
-            tooltip: _hasLinks ? 'Platform Links Active' : 'Link Platform Pages',
-            onPressed: _openLinkScreen,
+            icon: Icon(
+              _isSaved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+              color: _isSaved ? const Color(0xFFE23744) : null,
+            ),
+            tooltip: _isSaved ? 'Saved Restaurant' : 'Save Restaurant',
+            onPressed: _toggleSaved,
+          ),
+          IconButton(
+            icon: const Icon(Icons.share_outlined),
+            tooltip: 'Share Restaurant',
+            onPressed: _shareBestDeal,
           ),
         ],
       ),
       body: Column(
         children: [
+          _buildVenueOverviewStrip(context),
           // Input Bar: Walkin vs Prebook toggle + Bill Input
           Container(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -809,113 +1464,6 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     );
   }
 
-  Future<void> _searchOnPlatform(Site site) async {
-    await _ensureLocation();
-    if (!mounted) return;
-    final cleanQuery = (_parsedRestaurantQuery != null && _parsedRestaurantQuery!.isNotEmpty)
-        ? _parsedRestaurantQuery!
-        : widget.restaurantName;
-    final query = Uri.encodeComponent(cleanQuery);
-    if (site == Site.magicpin) {
-      await AppLauncherService.openPlatformPayBill(
-        context: context,
-        platformName: 'Magicpin',
-        deepLinkUrl: 'magicpin://search?query=$query',
-        webFallbackUrl: 'https://magicpin.in/search?query=$query',
-      );
-      return;
-    }
-    String url = '';
-    switch (site) {
-      case Site.swiggy:
-        url = _swiggyCity.isNotEmpty
-            ? 'https://www.swiggy.com/dineout/$_swiggyCity'
-            : 'https://www.swiggy.com/dineout';
-        break;
-      case Site.district:
-        url = 'https://www.district.in/search?tab=dining&q=$query';
-        break;
-      case Site.eazydiner:
-        url = _eazyCitySlug.isNotEmpty
-            ? 'https://www.eazydiner.com/$_eazyCitySlug/restaurants?q=$query'
-            : 'https://www.eazydiner.com/search?q=$query';
-        break;
-      case Site.magicpin:
-        url = 'magicpin://search?query=$query';
-        break;
-    }
-    try {
-      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
-
-  Future<void> _pastePlatformLink(Site site) async {
-    try {
-      final data = await Clipboard.getData('text/plain');
-      final text = data?.text?.trim() ?? '';
-      if (text.isNotEmpty) {
-        final link = await _offerService.addLinkFromText(widget.restaurantId, text);
-        if (link != null && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('${_styles[site]!.name} linked! ✓'),
-              backgroundColor: const Color(0xFF0D8F4F),
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-          await _checkLinks();
-          return;
-        }
-      }
-    } catch (_) {}
-    _openLinkScreen();
-  }
-
-  Widget _buildQuickFindCard(Site site) {
-    final style = _styles[site]!;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: style.color.withValues(alpha: 0.25)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          children: [
-            Icon(style.icon, color: style.color, size: 22),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                style.name,
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => _searchOnPlatform(site),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: style.color,
-                side: BorderSide(color: style.color.withValues(alpha: 0.5)),
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              icon: const Icon(Icons.search, size: 14),
-              label: const Text('Find', style: TextStyle(fontSize: 12)),
-            ),
-            const SizedBox(width: 8),
-            IconButton(
-              icon: const Icon(Icons.paste_rounded, size: 18),
-              tooltip: 'Paste link for ${style.name}',
-              color: const Color(0xFF0D8F4F),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _pastePlatformLink(site),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildBody() {
     if (_isLoading) {
       return Center(
@@ -955,28 +1503,17 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               const SizedBox(height: 8),
               Text(
                 isHttp404
-                    ? 'The saved link may be incorrect or outdated. Try re-linking this restaurant.'
+                    ? 'Could not load live restaurant page automatically. Tap Retry below.'
                     : _fetchError!,
                 style: const TextStyle(color: Colors.grey, fontSize: 13),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _openLinkScreen,
-                    icon: const Icon(Icons.link, size: 16),
-                    label: const Text('Re-link'),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton.icon(
-                    onPressed: _fetchQuotes,
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D8F4F)),
-                    icon: const Icon(Icons.refresh, size: 16),
-                    label: const Text('Retry'),
-                  ),
-                ],
+              FilledButton.icon(
+                onPressed: _fetchQuotes,
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D8F4F)),
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Retry'),
               ),
             ],
           ),
@@ -1004,6 +1541,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        _buildVenueMediaGallery(context),
         if (validQuotes.isNotEmpty) ...[
           _buildWinnerBanner(validQuotes.first),
           if (hasAnyEstimated) ...[
@@ -1025,14 +1563,6 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                       style: TextStyle(fontSize: 11),
                     ),
                   ),
-                  TextButton(
-                    onPressed: _openLinkScreen,
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    child: const Text('Link URL', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                  ),
                 ],
               ),
             ),
@@ -1044,41 +1574,6 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
           ),
           const SizedBox(height: 8),
           ...validQuotes.asMap().entries.map((e) => _buildQuoteCard(e.value.quote!, e.key == 0)),
-          const SizedBox(height: 16),
-          Card(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.link, size: 18, color: Color(0xFF0D8F4F)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Link Live Pages for "${widget.restaurantName}"',
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Tap Find to search in each app, copy the link from the share sheet, and tap Paste to verify exact real-time web offers:',
-                    style: TextStyle(fontSize: 11, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildQuickFindCard(Site.district),
-                  _buildQuickFindCard(Site.swiggy),
-                  _buildQuickFindCard(Site.eazydiner),
-                  _buildQuickFindCard(Site.magicpin),
-                ],
-              ),
-            ),
-          ),
         ],
         if (failedQuotes.isNotEmpty) ...[
           const SizedBox(height: 12),

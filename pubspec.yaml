@@ -2,7 +2,7 @@ name: pricebite
 description: "PriceBite - Dine-out price comparison app comparing District, Swiggy Dineout, and EazyDiner."
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.4+5
 
 environment:
   sdk: ^3.13.7
@@ -25,3 +25,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/pricebite_logo.png

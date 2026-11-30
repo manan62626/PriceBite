@@ -7,13 +7,113 @@ import '../core/models.dart';
 import '../screens/live_compare_screen.dart';
 import 'offer_service.dart';
 
+class RestaurantDeepLink {
+  final String restaurantId;
+  final String restaurantName;
+  final String restaurantEmoji;
+  final String? area;
+  final String? city;
+  final double? lat;
+  final double? lng;
+
+  const RestaurantDeepLink({
+    required this.restaurantId,
+    required this.restaurantName,
+    this.restaurantEmoji = '🍽️',
+    this.area,
+    this.city,
+    this.lat,
+    this.lng,
+  });
+}
+
 class ShareReceiverService {
   static const MethodChannel _channel = MethodChannel('com.pricebite/share_receiver');
+  static const String webShareBaseUrl = 'https://manan62626.github.io/PriceBite/';
+  static const String githubRepoUrl = 'https://github.com/manan62626/PriceBite';
+
   static final StreamController<PlatformLink> _linkController = StreamController<PlatformLink>.broadcast();
+  static final StreamController<RestaurantDeepLink> _deepLinkController =
+      StreamController<RestaurantDeepLink>.broadcast();
 
   static Stream<PlatformLink> get onLinkReceived => _linkController.stream;
+  static Stream<RestaurantDeepLink> get onDeepLinkReceived => _deepLinkController.stream;
 
-  /// Initializes listening for incoming shares
+  /// Builds a clickable HTTPS link that opens PriceBite straight to [restaurantName]
+  /// if installed, or redirects to GitHub (`manan62626/PriceBite`) if not installed.
+  static String buildRestaurantShareUrl({
+    required String restaurantId,
+    required String restaurantName,
+    String restaurantEmoji = '🍽️',
+    String? area,
+    String? city,
+    double? lat,
+    double? lng,
+  }) {
+    final params = <String, String>{
+      'id': restaurantId,
+      'name': restaurantName,
+      if (restaurantEmoji.isNotEmpty) 'emoji': restaurantEmoji,
+      if (area != null && area.trim().isNotEmpty && area != 'Nearby') 'area': area.trim(),
+      if (city != null && city.trim().isNotEmpty && city != 'Nearby') 'city': city.trim(),
+      if (lat != null) 'lat': lat.toStringAsFixed(6),
+      if (lng != null) 'lng': lng.toStringAsFixed(6),
+    };
+    return Uri.https('manan62626.github.io', '/PriceBite/', params).toString();
+  }
+
+  /// Parses `https://manan62626.github.io/PriceBite/?...` or `pricebite://restaurant?...`.
+  static RestaurantDeepLink? parseRestaurantDeepLink(String? rawUrl) {
+    final clean = (rawUrl ?? '').trim();
+    if (clean.isEmpty) return null;
+    final uri = Uri.tryParse(clean);
+    if (uri == null) return null;
+
+    final isCustomScheme = uri.scheme.toLowerCase() == 'pricebite' &&
+        uri.host.toLowerCase() == 'restaurant';
+    final isWebRedirect = uri.scheme.toLowerCase().startsWith('http') &&
+        uri.host.toLowerCase() == 'manan62626.github.io' &&
+        uri.path.toLowerCase().startsWith('/pricebite');
+
+    if (!isCustomScheme && !isWebRedirect) return null;
+
+    final qp = uri.queryParameters;
+    final name = (qp['name'] ?? '').trim();
+    if (name.isEmpty) return null;
+
+    final rawId = (qp['id'] ?? '').trim();
+    final safeId = rawId.isNotEmpty
+        ? rawId
+        : 'shared_${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}';
+
+    return RestaurantDeepLink(
+      restaurantId: safeId,
+      restaurantName: name,
+      restaurantEmoji: (qp['emoji'] ?? '').trim().isNotEmpty ? qp['emoji']!.trim() : '🍽️',
+      area: qp['area']?.trim().isNotEmpty == true ? qp['area']!.trim() : null,
+      city: qp['city']?.trim().isNotEmpty == true ? qp['city']!.trim() : null,
+      lat: double.tryParse(qp['lat'] ?? ''),
+      lng: double.tryParse(qp['lng'] ?? ''),
+    );
+  }
+
+  /// Triggers Android's native OS Share Sheet so users can share to WhatsApp, Instagram, etc.
+  /// Returns `true` if native share opened, `false` if copied to clipboard as fallback.
+  static Future<bool> shareText(String text, {String subject = 'PriceBite'}) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final ok = await _channel.invokeMethod<bool>('shareText', {
+          'text': text,
+          'subject': subject,
+        });
+        if (ok == true) return true;
+      } catch (_) {}
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    return false;
+  }
+
+  /// Initializes listening for incoming shares & restaurant deep links.
   static void initialize() {
     if (kIsWeb) return;
     _channel.setMethodCallHandler((call) async {
@@ -25,11 +125,17 @@ class ShareReceiverService {
             _linkController.add(link);
           }
         }
+      } else if (call.method == 'onDeepLinkReceived') {
+        final raw = call.arguments as String?;
+        final parsed = parseRestaurantDeepLink(raw);
+        if (parsed != null) {
+          _deepLinkController.add(parsed);
+        }
       }
     });
   }
 
-  /// Checks if the app was launched via a shared text intent (cold start)
+  /// Checks if the app was launched via a shared text intent (cold start).
   static Future<PlatformLink?> getInitialSharedLink() async {
     if (kIsWeb) return null;
     try {
@@ -37,6 +143,16 @@ class ShareReceiverService {
       if (raw != null && raw.isNotEmpty) {
         return parseLink(raw);
       }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Checks if the app was opened directly from a PriceBite restaurant link (cold start).
+  static Future<RestaurantDeepLink?> getInitialDeepLink() async {
+    if (kIsWeb) return null;
+    try {
+      final raw = await _channel.invokeMethod<String>('getInitialDeepLink');
+      return parseRestaurantDeepLink(raw);
     } catch (_) {}
     return null;
   }
