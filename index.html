@@ -65,8 +65,9 @@
       Checking if PriceBite is installed. If you don't have the app yet, the latest PriceBite Android APK download will start automatically.
     </p>
     <a id="openAppBtn" class="btn btn-primary" href="pricebite://restaurant">Open in PriceBite App</a>
-    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-arm64-v8a.apk">Download Latest APK (arm64 / Most Phones)</a>
-    <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-armeabi-v7a.apk">Download Latest APK (Older 32-bit Phones)</a>
+    <a id="iosIpaBtn" class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-iOS-unsigned.ipa">Download Latest iOS Build (.ipa for Sideloadly / AltStore)</a>
+    <a id="androidArm64Btn" class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-arm64-v8a.apk">Download Latest Android APK (arm64 / Most Phones)</a>
+    <a id="androidArm32Btn" class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-armeabi-v7a.apk">Download Latest Android APK (Older 32-bit Phones)</a>
     <a class="btn btn-secondary" href="https://github.com/manan62626/PriceBite/releases/latest">View Latest Release Notes on GitHub</a>
   </div>
   <script>
@@ -78,6 +79,17 @@
       // Permanent GitHub URL that always HTTP-302 redirects to the newest release's signed asset URL
       var latestApkDownloadUrl =
         "https://github.com/manan62626/PriceBite/releases/latest/download/PriceBite-arm64-v8a.apk";
+      var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+      if (isIOS) {
+        document.getElementById("androidArm64Btn").style.display = "none";
+        document.getElementById("androidArm32Btn").style.display = "none";
+        document.getElementById("statusMsg").textContent =
+          "Checking if PriceBite is installed on your iPhone. If not, download the unsigned .ipa below and install it from a PC using Sideloadly or AltStore.";
+      } else {
+        document.getElementById("iosIpaBtn").style.display = "none";
+      }
 
       if (name) {
         var place = [area, city].filter(Boolean).join(", ");
@@ -97,12 +109,17 @@
       // Trigger custom scheme immediately for users with PriceBite installed
       window.location.href = deepUrl;
 
-      // If app isn't installed after 1.5s, redirect directly to the latest release APK download
+      // If app isn't installed after 1.5s: Android auto-downloads APK; iOS keeps the IPA & instructions visible
       setTimeout(function () {
         if (!opened && !document.hidden) {
-          document.getElementById("statusMsg").textContent =
-            "PriceBite app was not detected — redirecting to the latest PriceBite APK download...";
-          window.location.replace(latestApkDownloadUrl);
+          if (isIOS) {
+            document.getElementById("statusMsg").textContent =
+              "PriceBite iOS was not detected. Tap Download Latest iOS Build (.ipa) and install it onto your iPhone using Sideloadly or AltStore.";
+          } else {
+            document.getElementById("statusMsg").textContent =
+              "PriceBite app was not detected — redirecting to the latest PriceBite APK download...";
+            window.location.replace(latestApkDownloadUrl);
+          }
         }
       }, 1500);
     })();
