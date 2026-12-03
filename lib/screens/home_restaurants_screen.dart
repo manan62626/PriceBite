@@ -8,12 +8,15 @@ import '../data/restaurant_repository.dart';
 import '../models/connected_accounts.dart';
 import '../models/restaurant_deal.dart';
 import '../services/account_storage_service.dart';
+import '../services/discovery/restaurant_merger.dart';
 import '../services/nearby_service.dart';
 import '../services/offer_service.dart';
 import '../services/restaurant_cache_service.dart';
 import '../services/restaurant_media_service.dart';
 import '../services/saved_restaurants_service.dart';
+import '../widgets/connected_status_strip.dart';
 import '../widgets/discovery_sheets.dart';
+import '../widgets/nearby_map_view.dart';
 import '../widgets/restaurant_thumbnail.dart';
 import '../widgets/shimmer_skeleton.dart';
 import 'connected_accounts_screen.dart';
@@ -54,19 +57,32 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
 
   Map<String, PlatformAccount> _accounts = {};
   bool _isLoading = true;
+  bool _showMapView = false;
 
   @override
   void initState() {
     super.initState();
+    SavedRestaurantsService.changes.addListener(_onSavedUpdated);
+    AccountStorageService.changes.addListener(_onAccountsUpdated);
     _loadData();
     _loadCacheAndDetect();
   }
 
   @override
   void dispose() {
+    SavedRestaurantsService.changes.removeListener(_onSavedUpdated);
+    AccountStorageService.changes.removeListener(_onAccountsUpdated);
     _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSavedUpdated() {
+    if (mounted) _loadData();
+  }
+
+  void _onAccountsUpdated() {
+    if (mounted) _loadData();
   }
 
   Future<void> _loadCacheAndDetect() async {
@@ -713,16 +729,17 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
 
   void _applyFilters() {
     final cleanQuery = _searchController.text.trim().toLowerCase();
-    final tokens = cleanQuery.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final normQuery = RestaurantMerger.normalizeSearchText(_searchController.text);
+    final tokens = normQuery.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
 
-    final List<Restaurant> candidates = [];
+    List<Restaurant> candidates = [];
     final Set<String> seenIds = {};
 
     for (final rest in _allRestaurants) {
       if (tokens.isNotEmpty) {
-        final searchableText =
-            '${rest.name} ${rest.cuisine} ${rest.area} ${rest.city} ${rest.tags.join(" ")} ${rest.platformOffers.keys.join(" ")}'
-                .toLowerCase();
+        final searchableText = RestaurantMerger.normalizeSearchText(
+          '${rest.name} ${rest.aliases.join(" ")} ${rest.cuisine} ${rest.area} ${rest.city} ${rest.tags.join(" ")} ${rest.platformOffers.keys.join(" ")}',
+        );
         if (!tokens.every((token) => searchableText.contains(token))) continue;
       }
       if (seenIds.add(rest.id)) {
@@ -730,31 +747,13 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       }
     }
 
-    // Merge live cross-platform search results (e.g. "anardana delhi" or "toit bangalore")
+    // Merge live cross-platform search results using unified physical-outlet deduplication
     if (cleanQuery.isNotEmpty &&
         _activeLiveSearchQuery.toLowerCase() == cleanQuery &&
         _liveSearchResults.isNotEmpty) {
-      for (final liveRest in _liveSearchResults) {
-        if (!seenIds.add(liveRest.id)) continue;
-        final isDuplicateBranch = candidates.any((existing) {
-          if (existing.name.toLowerCase() != liveRest.name.toLowerCase()) return false;
-          if (existing.lat != null &&
-              existing.lng != null &&
-              liveRest.lat != null &&
-              liveRest.lng != null) {
-            return Geolocator.distanceBetween(
-                  existing.lat!,
-                  existing.lng!,
-                  liveRest.lat!,
-                  liveRest.lng!,
-                ) <=
-                1200;
-          }
-          return existing.area.toLowerCase() == liveRest.area.toLowerCase();
-        });
-        if (!isDuplicateBranch) {
-          candidates.add(liveRest);
-        }
+      candidates = RestaurantMerger.mergeLists(candidates, _liveSearchResults);
+      for (final r in candidates) {
+        seenIds.add(r.id);
       }
     }
 
@@ -762,9 +761,9 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     if (_filters.dealModes.contains('saved') && _savedRestaurants.isNotEmpty) {
       for (final savedRest in _savedRestaurants) {
         if (tokens.isNotEmpty) {
-          final searchableText =
-              '${savedRest.name} ${savedRest.cuisine} ${savedRest.area} ${savedRest.city} ${savedRest.tags.join(" ")}'
-                  .toLowerCase();
+          final searchableText = RestaurantMerger.normalizeSearchText(
+            '${savedRest.name} ${savedRest.aliases.join(" ")} ${savedRest.cuisine} ${savedRest.area} ${savedRest.city} ${savedRest.tags.join(" ")}',
+          );
           if (!tokens.every((token) => searchableText.contains(token))) continue;
         }
         if (seenIds.add(savedRest.id)) {
@@ -1051,6 +1050,22 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                   ),
                 ),
 
+                // Official Platform Session Status Strip ("X/4 platforms connected")
+                ConnectedStatusStrip(
+                  onTap: () async {
+                    HapticFeedback.lightImpact();
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ConnectedAccountsScreen(
+                          onAccountsUpdated: _loadData,
+                        ),
+                      ),
+                    );
+                    _loadData();
+                  },
+                ),
+
                 // User Credits Quick Bar
                 if (dinecash > 0 || eazyPoints > 0 || districtCredits > 0 || magicCredits > 0)
                   InkWell(
@@ -1203,6 +1218,71 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                           ),
                         ),
 
+                        // Pure Veg Quick Filter Toggle
+                        const SizedBox(width: 8),
+                        FilterChip(
+                          label: const Text(
+                            '🌿 Pure Veg',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                          selected: _filters.vibes.contains('pure_veg'),
+                          showCheckmark: false,
+                          selectedColor: const Color(0xFF0D8F4F).withValues(alpha: 0.14),
+                          backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                          side: BorderSide(
+                            color: _filters.vibes.contains('pure_veg')
+                                ? const Color(0xFF0D8F4F)
+                                : Colors.grey.withValues(alpha: 0.35),
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          onSelected: (selected) {
+                            HapticFeedback.selectionClick();
+                            final nextVibes = {..._filters.vibes};
+                            if (selected) {
+                              nextVibes.add('pure_veg');
+                            } else {
+                              nextVibes.remove('pure_veg');
+                            }
+                            setState(() => _filters = _filters.copyWith(vibes: nextVibes));
+                            _applyFilters();
+                          },
+                        ),
+                        const SizedBox(width: 8),
+
+                        // List / Map View Toggle
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _showMapView = !_showMapView);
+                          },
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _showMapView
+                                ? const Color(0xFF0D8F4F)
+                                : (isDark ? Colors.white : Colors.black87),
+                            backgroundColor: _showMapView
+                                ? const Color(0xFF0D8F4F).withValues(alpha: 0.1)
+                                : (isDark ? const Color(0xFF1E1E1E) : Colors.white),
+                            side: BorderSide(
+                              color: _showMapView
+                                  ? const Color(0xFF0D8F4F)
+                                  : Colors.grey.withValues(alpha: 0.35),
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: Icon(
+                            _showMapView ? Icons.view_list_rounded : Icons.map_outlined,
+                            size: 16,
+                          ),
+                          label: Text(
+                            _showMapView ? 'List' : 'Map',
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+
                         // Removable Active Filter Chips
                         for (final chip in _filters.activeChips) ...[
                           const SizedBox(width: 6),
@@ -1300,13 +1380,20 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                     ),
                   ),
 
-                // Restaurant List
+                // Restaurant List or Interactive Map Radar View
                 Expanded(
-                  child: RefreshIndicator(
-                    onRefresh: _refreshActiveLocation,
-                    color: const Color(0xFF0D8F4F),
-                    child: _buildRestaurantListView(isDark),
-                  ),
+                  child: _showMapView
+                      ? NearbyMapView(
+                          restaurants: _filteredRestaurants,
+                          userLat: _userLat,
+                          userLng: _userLng,
+                          onOpenRestaurant: _openRestaurant,
+                        )
+                      : RefreshIndicator(
+                          onRefresh: _refreshActiveLocation,
+                          color: const Color(0xFF0D8F4F),
+                          child: _buildRestaurantListView(isDark),
+                        ),
                 ),
               ],
             ),
@@ -2091,14 +2178,30 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                         Icon(Icons.place_outlined, size: 14, color: isDark ? Colors.white60 : Colors.black54),
                         const SizedBox(width: 4),
                         Expanded(
-                          child: Text(
-                            restaurant.area.isNotEmpty ? restaurant.area : 'Nearby',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? Colors.white60 : Colors.black54,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                restaurant.area.isNotEmpty ? restaurant.area : 'Nearby',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark ? Colors.white60 : Colors.black54,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (restaurant.aliases.isNotEmpty)
+                                Text(
+                                  'Also: ${restaurant.aliases.join(', ')}',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Color(0xFF0D8F4F),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
                           ),
                         ),
                         if (restaurant.isOpenNow != null) ...[

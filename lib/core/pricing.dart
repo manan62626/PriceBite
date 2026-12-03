@@ -6,6 +6,9 @@ class Quote {
   final Site site;
   final Mode mode;
   final double bill;
+  final double notEligible;
+  final double eligibleBill;
+  final int splitCount;
   final Offer offer;
   final double flatDisc;
   final BankOffer? bank;
@@ -17,14 +20,30 @@ class Quote {
   final double fee;
   final double payNow;
   final bool isEstimated;
+
   const Quote({
-    required this.site, required this.mode, required this.bill,
-    required this.offer, required this.flatDisc,
-    this.bank, this.bankDisc = 0,
-    this.cashbackOffer, this.cashbackLater = 0, this.earnLater = 0,
-    required this.credit, required this.fee, required this.payNow,
+    required this.site,
+    required this.mode,
+    required this.bill,
+    this.notEligible = 0.0,
+    double? eligibleBill,
+    this.splitCount = 1,
+    required this.offer,
+    required this.flatDisc,
+    this.bank,
+    this.bankDisc = 0,
+    this.cashbackOffer,
+    this.cashbackLater = 0,
+    this.earnLater = 0,
+    required this.credit,
+    required this.fee,
+    required this.payNow,
     this.isEstimated = false,
-  });
+  }) : eligibleBill = eligibleBill ?? (bill > notEligible ? bill - notEligible : 0.0);
+
+  double get perPersonPay => splitCount > 1 ? payNow / splitCount : payNow;
+  double get effectiveCost => payNow - cashbackLater - earnLater;
+  double get effectivePerPerson => splitCount > 1 ? effectiveCost / splitCount : effectiveCost;
 }
 
 class QuoteResult {
@@ -34,22 +53,30 @@ class QuoteResult {
 }
 
 double _disc(double percent, double flat, double? cap, double base) {
+  if (base <= 0) return 0;
   var d = percent > 0 ? base * percent / 100 : flat;
-  if (cap != null && d > cap) d = cap;
+  if (cap != null && cap > 0 && d > cap) d = cap;
   return d > base ? base : d;
 }
 
 /// net = bill − restaurant offer − card offer − credits + booking fee
+/// Restaurant offer applies only to `eligible = bill - clampedNotEligible`.
 QuoteResult quoteFor({
   required PageOffers page,
   required Mode mode,
   required double bill,
+  double notEligible = 0.0,
+  int splitCount = 1,
   required Settings settings,
   required Wallet wallet,
   DateTime? now,
   bool isEstimated = false,
 }) {
   final t = now ?? DateTime.now();
+  final safeNotEligible = notEligible.clamp(0.0, bill > 0 ? bill : 0.0).toDouble();
+  final eligible = math.max(0.0, bill - safeNotEligible);
+  final safeSplit = math.max(1, splitCount);
+
   Offer? best;
   var bestNet = double.infinity;
   final skipped = <String>[];
@@ -58,9 +85,9 @@ QuoteResult quoteFor({
     if (o.mode != mode) continue;
     if (!o.days.contains(t.weekday)) { skipped.add('${o.title}: not valid today'); continue; }
     if (o.needsOne && !settings.hasSwiggyOne) { skipped.add('${o.title}: needs Swiggy One'); continue; }
-    if (bill < o.minBill) { skipped.add('${o.title}: min bill ₹${o.minBill.round()}'); continue; }
+    if (eligible < o.minBill) { skipped.add('${o.title}: min eligible bill ₹${o.minBill.round()}'); continue; }
     final fee = o.fee > 0 ? o.fee : settings.convenienceFee(page.site, mode);
-    final net = bill - _disc(o.percent, o.flat, o.cap, bill) + fee;
+    final net = bill - _disc(o.percent, o.flat, o.cap, eligible) + fee;
     if (net < bestNet) { best = o; bestNet = net; }
   }
   if (best == null) {
@@ -83,8 +110,8 @@ QuoteResult quoteFor({
     }
   }
 
-  final flatDisc = _disc(effectiveOffer.percent, effectiveOffer.flat, effectiveOffer.cap, bill);
-  final payable = bill - flatDisc; // card offers apply after the restaurant offer
+  final flatDisc = _disc(effectiveOffer.percent, effectiveOffer.flat, effectiveOffer.cap, eligible);
+  final payable = math.max(0.0, bill - flatDisc); // card offers apply after the restaurant offer
 
   BankOffer? bank, cb;
   var bankDisc = 0.0, cbAmt = 0.0;
@@ -100,7 +127,7 @@ QuoteResult quoteFor({
     }
   }
 
-  final afterBank = payable - bankDisc;
+  final afterBank = math.max(0.0, payable - bankDisc);
   final credit = math.min(
       wallet.available(page.site, t), afterBank * settings.redeem(page.site) / 100);
   final effectiveFee = effectiveOffer.fee > 0 ? effectiveOffer.fee : settings.convenienceFee(page.site, mode);
@@ -112,9 +139,22 @@ QuoteResult quoteFor({
 
   return QuoteResult(
     Quote(
-      site: page.site, mode: mode, bill: bill, offer: effectiveOffer, flatDisc: flatDisc,
-      bank: bank, bankDisc: bankDisc, cashbackOffer: cb, cashbackLater: cbAmt,
-      earnLater: earn, credit: credit, fee: effectiveFee, payNow: payNow,
+      site: page.site,
+      mode: mode,
+      bill: bill,
+      notEligible: safeNotEligible,
+      eligibleBill: eligible,
+      splitCount: safeSplit,
+      offer: effectiveOffer,
+      flatDisc: flatDisc,
+      bank: bank,
+      bankDisc: bankDisc,
+      cashbackOffer: cb,
+      cashbackLater: cbAmt,
+      earnLater: earn,
+      credit: credit,
+      fee: effectiveFee,
+      payNow: payNow,
       isEstimated: isEstimated,
     ),
     '',

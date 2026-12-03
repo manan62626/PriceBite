@@ -1,10 +1,14 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/saved_dine_out_comparison.dart';
 
 /// Service responsible for persisting dine-out price comparisons.
 class HistoryStorageService {
   static const String _dineOutKey = 'pricebite_saved_dine_out_comparisons_v1';
+
+  /// Emits whenever saved comparison history is added, deleted, or cleared.
+  static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
   final SharedPreferences? prefs;
 
@@ -49,7 +53,9 @@ class HistoryStorageService {
     currentList.insert(0, comparison);
 
     final rawJson = json.encode(currentList.map((c) => c.toMap()).toList());
-    return await sp.setString(_dineOutKey, rawJson);
+    final ok = await sp.setString(_dineOutKey, rawJson);
+    if (ok) changes.value++;
+    return ok;
   }
 
   /// Deletes a specific dine-out comparison by ID.
@@ -59,13 +65,17 @@ class HistoryStorageService {
 
     currentList.removeWhere((item) => item.id == id);
     final rawJson = json.encode(currentList.map((c) => c.toMap()).toList());
-    return await sp.setString(_dineOutKey, rawJson);
+    final ok = await sp.setString(_dineOutKey, rawJson);
+    if (ok) changes.value++;
+    return ok;
   }
 
   /// Clears all saved dine-out comparisons.
   Future<bool> clearAllDineOut() async {
     final sp = await _getPrefs();
-    return await sp.remove(_dineOutKey);
+    final ok = await sp.remove(_dineOutKey);
+    if (ok) changes.value++;
+    return ok;
   }
 
   /// Calculates total money saved and meals compared across all saved comparisons.

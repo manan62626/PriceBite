@@ -32,12 +32,18 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
     super.initState();
     _loadHistory();
     _searchController.addListener(_filter);
+    HistoryStorageService.changes.addListener(_onHistoryChanged);
   }
 
   @override
   void dispose() {
+    HistoryStorageService.changes.removeListener(_onHistoryChanged);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onHistoryChanged() {
+    if (mounted) _loadHistory();
   }
 
   Future<void> _loadHistory() async {
@@ -168,20 +174,34 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
                 ],
 
                 Expanded(
-                  child: _allComparisons.isEmpty
-                      ? _buildEmptyState(context, isDark)
-                      : _filtered.isEmpty
-                          ? Center(
-                              child: Text('No results for "${_searchController.text}"'),
-                            )
-                          : ListView.builder(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                              itemCount: _filtered.length,
-                              itemBuilder: (context, index) {
-                                final item = _filtered[index];
-                                return _buildHistoryCard(context, item, isDark);
-                              },
-                            ),
+                  child: RefreshIndicator(
+                    onRefresh: _loadHistory,
+                    child: _allComparisons.isEmpty
+                        ? ListView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            children: [_buildEmptyState(context, isDark)],
+                          )
+                        : _filtered.isEmpty
+                            ? ListView(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 100),
+                                    child: Center(
+                                      child: Text('No results for "${_searchController.text}"'),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                itemCount: _filtered.length,
+                                itemBuilder: (context, index) {
+                                  final item = _filtered[index];
+                                  return _buildHistoryCard(context, item, isDark);
+                                },
+                              ),
+                  ),
                 ),
               ],
             ),

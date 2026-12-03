@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import '../core/http_client.dart';
 import '../core/linking.dart';
 import '../core/models.dart';
 import '../models/restaurant_deal.dart';
@@ -35,7 +35,8 @@ class RestaurantMediaService {
   static const String swiggyCdnPrefix =
       'https://dineout-media-assets.swiggy.com/swiggy/image/upload/fl_lossy,f_auto,q_auto,w_900/';
 
-  static final Map<String, RestaurantMediaBundle> _memoryCache = {};
+  static final LruMap<String, RestaurantMediaBundle> _memoryCache =
+      LruMap<String, RestaurantMediaBundle>(maxEntries: 150);
 
   static RestaurantMediaBundle? getCached(String restaurantId) =>
       _memoryCache[restaurantId];
@@ -126,7 +127,7 @@ class RestaurantMediaService {
     String? timings;
     String? phoneNumber;
 
-    final client = http.Client();
+    final client = AppHttpClient.instance;
     try {
       await Future.wait(links.map((link) async {
         try {
@@ -273,9 +274,7 @@ class RestaurantMediaService {
           }
         } catch (_) {}
       }));
-    } finally {
-      client.close();
-    }
+    } catch (_) {}
 
     // Avoid duplicating menu card images inside venue gallery unless only in menu
     final finalMenus = menuSet.take(24).toList();
@@ -358,7 +357,7 @@ class RestaurantMediaService {
     if (targets.isEmpty) return restaurants;
 
     final updated = List<Restaurant>.from(restaurants);
-    final client = http.Client();
+    final client = AppHttpClient.instance;
     try {
       await Future.wait(targets.map((idx) async {
         final r = updated[idx];
@@ -404,9 +403,7 @@ class RestaurantMediaService {
           }
         } catch (_) {}
       }));
-    } finally {
-      client.close();
-    }
+    } catch (_) {}
     return updated;
   }
 

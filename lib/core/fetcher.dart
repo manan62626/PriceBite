@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'extractors.dart';
+import 'http_client.dart';
 import 'linking.dart';
 import 'models.dart';
 
@@ -18,9 +19,11 @@ class OfferRepo {
     'Accept-Language': 'en-IN,en;q=0.9',
   };
 
-  final http.Client _client;
-  OfferRepo([http.Client? client]) : _client = client ?? http.Client();
-  final _cache = <String, ({DateTime at, PageOffers page})>{};
+  final http.Client? _customClient;
+  OfferRepo([http.Client? client]) : _customClient = client;
+
+  http.Client get _client => _customClient ?? AppHttpClient.instance;
+  final _cache = LruMap<String, ({DateTime at, PageOffers page})>(maxEntries: 150);
 
   Future<String> html(String url) async {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {

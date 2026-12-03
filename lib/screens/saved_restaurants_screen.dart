@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../data/restaurant_repository.dart';
 import '../models/restaurant_deal.dart';
+import '../services/discovery/restaurant_merger.dart';
+import '../services/restaurant_cache_service.dart';
 import '../services/saved_restaurants_service.dart';
 import '../widgets/restaurant_thumbnail.dart';
 import 'live_compare_screen.dart';
@@ -35,9 +37,32 @@ class _SavedRestaurantsScreenState extends State<SavedRestaurantsScreen> {
 
   Future<void> _load() async {
     final list = await SavedRestaurantsService.loadSavedRestaurants();
+    List<Restaurant> refreshed = list;
+    try {
+      final cached = await RestaurantCacheService.loadCache();
+      if (cached != null && cached.restaurants.isNotEmpty) {
+        refreshed = list.map((saved) {
+          final hit = cached.restaurants.cast<Restaurant?>().firstWhere(
+                (c) =>
+                    c != null &&
+                    (c.id == saved.id || RestaurantMerger.areSamePhysicalVenue(c, saved)),
+                orElse: () => null,
+              );
+          if (hit == null) return saved;
+          return saved.copyWith(
+            isOpenNow: hit.isOpenNow ?? saved.isOpenNow,
+            distanceKm: hit.distanceKm > 0 ? hit.distanceKm : saved.distanceKm,
+            platformOffers: hit.platformOffers.isNotEmpty ? hit.platformOffers : saved.platformOffers,
+            imageUrl: (saved.imageUrl == null || saved.imageUrl!.isEmpty) ? hit.imageUrl : saved.imageUrl,
+            galleryImages: saved.galleryImages.isNotEmpty ? saved.galleryImages : hit.galleryImages,
+          );
+        }).toList();
+      }
+    } catch (_) {}
+
     if (!mounted) return;
     setState(() {
-      _saved = list;
+      _saved = refreshed;
       _isLoading = false;
     });
   }

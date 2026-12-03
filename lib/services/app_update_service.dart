@@ -89,8 +89,8 @@ class AppUpdateService {
   static bool get isInAppUpdateSupported => !kIsWeb && Platform.isAndroid;
 
   /// Must match the `version:` in `pubspec.yaml` as fallback when platform channels are absent.
-  static const String fallbackVersionName = '1.0.4';
-  static const int fallbackVersionCode = 5;
+  static const String fallbackVersionName = '1.0.5';
+  static const int fallbackVersionCode = 6;
 
   /// Normalizes user input such as `owner/repo`, `https://github.com/owner/repo`,
   /// or a custom `https://.../version.json` URL into a canonical fetchable API URL.

@@ -1,12 +1,14 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
-/// Displays a real restaurant photo with graceful fallback to a branded gradient emoji card.
+/// Displays a real restaurant photo with disk caching + decoded memory cap and graceful fallback.
 class RestaurantImageBox extends StatelessWidget {
   final String? imageUrl;
   final String emoji;
   final Color accentColor;
   final double? width;
   final double height;
+  final int? memCacheWidth;
   final BorderRadius borderRadius;
 
   const RestaurantImageBox({
@@ -16,6 +18,7 @@ class RestaurantImageBox extends StatelessWidget {
     required this.accentColor,
     this.width,
     required this.height,
+    this.memCacheWidth = 720,
     this.borderRadius = const BorderRadius.all(Radius.circular(14)),
   });
 
@@ -49,20 +52,19 @@ class RestaurantImageBox extends StatelessWidget {
       child: SizedBox(
         width: width,
         height: height,
-        child: Image.network(
-          url,
+        child: CachedNetworkImage(
+          imageUrl: url,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => fallback,
-          loadingBuilder: (ctx, child, progress) {
-            if (progress == null) return child;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                fallback,
-                Container(color: Colors.black12),
-              ],
-            );
-          },
+          memCacheWidth: memCacheWidth,
+          fadeInDuration: const Duration(milliseconds: 180),
+          placeholder: (_, _) => Stack(
+            fit: StackFit.expand,
+            children: [
+              fallback,
+              Container(color: Colors.black12),
+            ],
+          ),
+          errorWidget: (_, _, _) => fallback,
         ),
       ),
     );

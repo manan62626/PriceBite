@@ -7,6 +7,8 @@ import '../services/account_storage_service.dart';
 import '../services/app_update_service.dart';
 import '../services/history_storage_service.dart';
 import '../services/offer_service.dart';
+import '../services/platform_session_service.dart';
+import 'platform_webview_screen.dart';
 
 class ConnectedAccountsScreen extends StatefulWidget {
   final VoidCallback? onAccountsUpdated;
@@ -39,7 +41,10 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
     final settings = await _offerService.loadSettings();
     final lifetime = await _historyService.getLifetimeSavings();
     final ver = await AppUpdateService.getInstalledVersion();
-    settings.cards = cards;
+    settings.cards = [
+      ...cards.map((c) => c.toLowerCase()),
+      'upi',
+    ];
     if (mounted) {
       setState(() {
         _accounts = accounts;
@@ -53,6 +58,38 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
     }
   }
 
+  Future<void> _connectPlatform(String platformKey) async {
+    HapticFeedback.lightImpact();
+    await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlatformWebViewScreen(
+          platformKey: platformKey,
+          mode: PlatformWebMode.connect,
+        ),
+      ),
+    );
+    await _loadData();
+    widget.onAccountsUpdated?.call();
+  }
+
+  Future<void> _disconnectPlatform(String platformKey) async {
+    HapticFeedback.mediumImpact();
+    await PlatformSessionService.disconnectPlatform(platformKey);
+    await _loadData();
+    widget.onAccountsUpdated?.call();
+    if (mounted) {
+      final cfg = PlatformSessionService.configFor(platformKey);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Disconnected ${cfg?.name ?? platformKey} on this phone'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
   double get _totalCredits => _accounts.values.fold(0.0, (s, a) => s + a.availableCredits);
 
   Future<void> _toggleSwiggyOne(bool val) async {
@@ -62,89 +99,114 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
 
   void _editCreditsDialog(PlatformAccount account) async {
     final controller = TextEditingController(text: account.availableCredits.toStringAsFixed(0));
-    final res = await showDialog<double>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Update ${account.creditName}'),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'Available Balance (₹)',
-            prefixText: '₹ ',
-            border: OutlineInputBorder(),
-            helperText: 'Applied automatically when comparing prices',
+    try {
+      final res = await showDialog<double>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Update ${account.creditName}'),
+          content: TextField(
+            controller: controller,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Available Balance (₹)',
+              prefixText: '₹ ',
+              border: OutlineInputBorder(),
+              helperText: 'Applied automatically when comparing prices',
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, double.tryParse(controller.text) ?? 0.0),
+              child: const Text('Save Balance'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, double.tryParse(controller.text) ?? 0.0),
-            child: const Text('Save Balance'),
-          ),
-        ],
-      ),
-    );
-    if (res != null) {
-      final safeCredits = res < 0 ? 0.0 : res;
-      await AccountStorageService.updateAccountCredits(account.platformKey, safeCredits);
-      await _loadData();
-      widget.onAccountsUpdated?.call();
+      );
+      if (res != null) {
+        final safeCredits = res < 0 ? 0.0 : res;
+        await AccountStorageService.updateAccountCredits(account.platformKey, safeCredits);
+        await _loadData();
+        widget.onAccountsUpdated?.call();
+      }
+    } finally {
+      controller.dispose();
     }
+  }
+
+  Future<void> _saveCardsList(List<String> updated) async {
+    await AccountStorageService.saveUserBankCards(updated);
+    _settings.cards = [
+      ...updated.map((c) => c.toLowerCase()),
+      'upi',
+    ];
+    await _offerService.saveSettings(_settings);
+    if (mounted) setState(() => _bankCards = updated);
+    widget.onAccountsUpdated?.call();
   }
 
   void _addBankCardDialog() async {
     final controller = TextEditingController();
-    final res = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add Bank Card'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'Card Name',
-                hintText: 'e.g. HDFC Infinia, IndusInd Platinum',
-                border: OutlineInputBorder(),
+    try {
+      final res = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Add Bank Card'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: controller,
+                decoration: const InputDecoration(
+                  labelText: 'Card Name',
+                  hintText: 'e.g. HDFC Infinia, IndusInd Platinum',
+                  border: OutlineInputBorder(),
+                ),
+                autofocus: true,
               ),
-              autofocus: true,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Your card name is matched against each platform\'s bank offers to unlock extra discounts.',
-              style: TextStyle(fontSize: 11, color: Colors.grey),
+              const SizedBox(height: 8),
+              const Text(
+                'Your card name is matched against each platform\'s bank offers to unlock extra discounts.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Add Card'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Add Card'),
-          ),
-        ],
-      ),
-    );
-    if (res != null && res.isNotEmpty) {
-      final updated = List<String>.from(_bankCards)..add(res);
-      await AccountStorageService.saveUserBankCards(updated);
-      _settings.cards = updated;
-      await _offerService.saveSettings(_settings);
-      setState(() => _bankCards = updated);
-      widget.onAccountsUpdated?.call();
+      );
+      if (res != null && res.isNotEmpty) {
+        final updated = List<String>.from(_bankCards);
+        if (!updated.any((c) => c.toLowerCase() == res.toLowerCase())) {
+          updated.add(res);
+          await _saveCardsList(updated);
+        }
+      }
+    } finally {
+      controller.dispose();
     }
   }
 
   void _removeBankCard(String card) async {
     final updated = List<String>.from(_bankCards)..remove(card);
-    await AccountStorageService.saveUserBankCards(updated);
-    _settings.cards = updated;
-    await _offerService.saveSettings(_settings);
-    setState(() => _bankCards = updated);
-    widget.onAccountsUpdated?.call();
+    await _saveCardsList(updated);
+  }
+
+  void _togglePresetCard(String card) async {
+    HapticFeedback.selectionClick();
+    final updated = List<String>.from(_bankCards);
+    if (updated.contains(card)) {
+      updated.remove(card);
+    } else {
+      updated.add(card);
+    }
+    await _saveCardsList(updated);
   }
 
   @override
@@ -159,9 +221,11 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
         children: [
           _buildTotalCreditsHero(isDark),
           const SizedBox(height: 20),
+          _buildConnectedPlatformsGrid(isDark),
+          const SizedBox(height: 20),
           Text('Dining Credits', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('Enter your credits here — they are deducted automatically when comparing prices.',
+          Text('EazyDiner & Magicpin credits auto-sync when signed in; update others manually.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey)),
           const SizedBox(height: 12),
           ..._accounts.values.map((a) => _buildPlatformCard(a, isDark)),
@@ -175,17 +239,39 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
             ],
           ),
           const SizedBox(height: 4),
-          Text('PriceBite checks for extra bank card discounts across all 3 apps.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey)),
-          const SizedBox(height: 12),
+          Text(
+            _bankCards.isEmpty
+                ? 'Select any cards you own below (UPI cashback stays enabled automatically).'
+                : 'PriceBite checks for extra bank card discounts across all 4 apps.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Colors.grey),
+          ),
+          const SizedBox(height: 10),
+          if (_bankCards.isNotEmpty) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _bankCards
+                  .map((card) => Chip(
+                        avatar: const Icon(Icons.credit_card, size: 16),
+                        label: Text(card),
+                        onDeleted: () => _removeBankCard(card),
+                        deleteIconColor: Colors.grey,
+                      ))
+                  .toList(),
+            ),
+            const SizedBox(height: 10),
+          ],
           Wrap(
-            spacing: 8, runSpacing: 8,
-            children: _bankCards.map((card) => Chip(
-              avatar: const Icon(Icons.credit_card, size: 16),
-              label: Text(card),
-              onDeleted: () => _removeBankCard(card),
-              deleteIconColor: Colors.grey,
-            )).toList(),
+            spacing: 6,
+            runSpacing: 6,
+            children: AccountStorageService.popularIndianCards.map((card) {
+              final isSelected = _bankCards.contains(card);
+              return FilterChip(
+                label: Text(card, style: const TextStyle(fontSize: 11.5)),
+                selected: isSelected,
+                onSelected: (_) => _togglePresetCard(card),
+              );
+            }).toList(),
           ),
           const SizedBox(height: 24),
           _buildConvenienceFeesSection(isDark),
@@ -329,6 +415,178 @@ class _ConnectedAccountsScreenState extends State<ConnectedAccountsScreen> {
         Text(
           fee,
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.orange),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnectedPlatformsGrid(bool isDark) {
+    final connectedCount = _accounts.values.where((a) => a.isLoggedIn).length;
+    final orderedKeys = const ['district', 'swiggy', 'eazydiner', 'magicpin'];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Official Platform Logins',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0D8F4F).withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '$connectedCount/4 connected',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0D8F4F),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.04),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.privacy_tip_outlined, size: 16, color: Color(0xFF0D8F4F)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Your logins stay on this phone inside official websites. PriceBite never sees your OTP or password.',
+                  style: TextStyle(fontSize: 11.5, color: isDark ? Colors.white70 : Colors.black87),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 1.18,
+          children: orderedKeys.map((key) {
+            final acc = _accounts[key];
+            final cfg = PlatformSessionService.configs[key]!;
+            final loggedIn = acc?.isLoggedIn ?? false;
+
+            return Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardColor,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: loggedIn
+                      ? const Color(0xFF0D8F4F).withValues(alpha: 0.45)
+                      : cfg.color.withValues(alpha: 0.22),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 13,
+                        backgroundColor: cfg.color.withValues(alpha: 0.14),
+                        child: Text(
+                          cfg.name.substring(0, 1),
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                            color: cfg.color,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          cfg.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Icon(
+                        loggedIn ? Icons.check_circle : Icons.radio_button_unchecked,
+                        size: 13,
+                        color: loggedIn ? const Color(0xFF0D8F4F) : Colors.grey,
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          loggedIn ? 'Connected' : 'Not connected',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: loggedIn ? const Color(0xFF0D8F4F) : Colors.grey,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Spacer(),
+                  if (loggedIn)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => _connectPlatform(key),
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              minimumSize: const Size(0, 30),
+                            ),
+                            child: const Text('Sync', style: TextStyle(fontSize: 11)),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        TextButton(
+                          onPressed: () => _disconnectPlatform(key),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                            minimumSize: const Size(0, 30),
+                            foregroundColor: Colors.redAccent,
+                          ),
+                          child: const Text('Log out', style: TextStyle(fontSize: 11)),
+                        ),
+                      ],
+                    )
+                  else
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () => _connectPlatform(key),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: cfg.color,
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          minimumSize: const Size(0, 32),
+                        ),
+                        child: const Text('Connect', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }).toList(),
         ),
       ],
     );

@@ -1,7 +1,4 @@
-enum OfferType {
-  preBook,
-  walkIn,
-}
+export 'dine_out_quote.dart' show OfferType;
 
 class OfferDetail {
   final double percentage; // e.g. 20.0 for 20%
@@ -199,6 +196,9 @@ class Restaurant {
   final String? phone;
   final bool? isOpenNow;
   final List<String> tags;
+  final List<String> aliases;
+  final String? googlePlaceId;
+  final String? googleMapsUri;
   final Map<String, PlatformDiningOffer> platformOffers;
 
   const Restaurant({
@@ -222,6 +222,9 @@ class Restaurant {
     this.phone,
     this.isOpenNow,
     this.tags = const [],
+    this.aliases = const [],
+    this.googlePlaceId,
+    this.googleMapsUri,
     required this.platformOffers,
   });
 
@@ -246,6 +249,9 @@ class Restaurant {
     String? phone,
     bool? isOpenNow,
     List<String>? tags,
+    List<String>? aliases,
+    String? googlePlaceId,
+    String? googleMapsUri,
     Map<String, PlatformDiningOffer>? platformOffers,
   }) =>
       Restaurant(
@@ -269,6 +275,9 @@ class Restaurant {
         phone: phone ?? this.phone,
         isOpenNow: isOpenNow ?? this.isOpenNow,
         tags: tags ?? this.tags,
+        aliases: aliases ?? this.aliases,
+        googlePlaceId: googlePlaceId ?? this.googlePlaceId,
+        googleMapsUri: googleMapsUri ?? this.googleMapsUri,
         platformOffers: platformOffers ?? this.platformOffers,
       );
 
@@ -303,6 +312,9 @@ class Restaurant {
         if (phone != null && phone!.isNotEmpty) 'phone': phone,
         if (isOpenNow != null) 'isOpenNow': isOpenNow,
         'tags': tags,
+        if (aliases.isNotEmpty) 'aliases': aliases,
+        if (googlePlaceId != null && googlePlaceId!.isNotEmpty) 'googlePlaceId': googlePlaceId,
+        if (googleMapsUri != null && googleMapsUri!.isNotEmpty) 'googleMapsUri': googleMapsUri,
         'platformOffers':
             platformOffers.map((k, v) => MapEntry(k, v.toJson())),
       };
@@ -337,6 +349,12 @@ class Restaurant {
                 ?.map((e) => e.toString())
                 .toList() ??
             const [],
+        aliases: (json['aliases'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+        googlePlaceId: json['googlePlaceId'] as String?,
+        googleMapsUri: json['googleMapsUri'] as String?,
         platformOffers: (json['platformOffers'] as Map<String, dynamic>?)?.map(
               (k, v) => MapEntry(
                 k,

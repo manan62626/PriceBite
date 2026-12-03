@@ -103,68 +103,71 @@ class _LinkPlatformsScreenState extends State<LinkPlatformsScreen> {
   void _pasteDialog(Site site) async {
     final info = _info[site]!;
     final controller = TextEditingController();
-
-    // Try clipboard first
     try {
-      final data = await Clipboard.getData('text/plain');
-      if (data?.text != null) controller.text = data!.text!;
-    } catch (_) {}
+      // Try clipboard first
+      try {
+        final data = await Clipboard.getData('text/plain');
+        if (data?.text != null) controller.text = data!.text!;
+      } catch (_) {}
 
-    if (!mounted) return;
+      if (!mounted) return;
 
-    final res = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(info.icon, color: info.color, size: 20),
-            const SizedBox(width: 8),
-            Expanded(child: Text('Link ${info.name}', style: const TextStyle(fontSize: 16))),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(info.hint, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              minLines: 2,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: 'Restaurant URL',
-                hintText: 'Paste link here...',
-                border: OutlineInputBorder(),
+      final res = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              Icon(info.icon, color: info.color, size: 20),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Link ${info.name}', style: const TextStyle(fontSize: 16))),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(info.hint, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Restaurant URL',
+                  hintText: 'Paste link here...',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Link')),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Link')),
-        ],
-      ),
-    );
+      );
 
-    if (res != null && res.isNotEmpty) {
-      final link = await _offerService.addLinkFromText(widget.restaurantId, res);
-      if (mounted) {
-        if (link != null) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('${info.name} linked! ✓'),
-            backgroundColor: const Color(0xFF0D8F4F),
-            behavior: SnackBarBehavior.floating,
-          ));
-          await _loadLinks();
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('URL not recognised. Try copying from the app\'s share sheet.'),
-            backgroundColor: Colors.red,
-            behavior: SnackBarBehavior.floating,
-          ));
+      if (res != null && res.isNotEmpty) {
+        final link = await _offerService.addLinkFromText(widget.restaurantId, res);
+        if (mounted) {
+          if (link != null) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text('${info.name} linked! ✓'),
+              backgroundColor: const Color(0xFF0D8F4F),
+              behavior: SnackBarBehavior.floating,
+            ));
+            await _loadLinks();
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('URL not recognised. Try copying from the app\'s share sheet.'),
+              backgroundColor: Colors.red,
+              behavior: SnackBarBehavior.floating,
+            ));
+          }
         }
       }
+    } finally {
+      controller.dispose();
     }
   }
 

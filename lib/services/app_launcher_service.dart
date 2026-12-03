@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../screens/platform_webview_screen.dart';
+import 'platform_session_service.dart';
 
 class AppLauncherService {
   /// Map of known app schemes and fallback web URLs
@@ -58,22 +60,76 @@ class AppLauncherService {
     }
   }
 
-  /// Attempts to open the platform's native app via restaurant deep link.
-  /// If the app is not installed or fails, falls back to the restaurant's web page.
+  /// Opens Table Booking right inside PriceBite's in-app official WebView (all 4 platforms).
+  static Future<void> openPlatformBookSeat({
+    required BuildContext context,
+    required String platformKey,
+    required String platformName,
+    required String webUrl,
+    String? restaurantName,
+  }) async {
+    final targetUrl = PlatformSessionService.resolveWebUrl(
+      platformKey: platformKey,
+      mode: PlatformWebMode.bookSeat,
+      restaurantWebUrl: webUrl,
+    );
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlatformWebViewScreen(
+          platformKey: platformKey,
+          mode: PlatformWebMode.bookSeat,
+          initialUrl: targetUrl,
+          restaurantName: restaurantName ?? platformName,
+        ),
+      ),
+    );
+  }
+
+  /// Opens Pay Bill checkout:
+  /// - EazyDiner PayEazy works directly inside PriceBite WebView (with UPI handoff).
+  /// - District, Swiggy Dineout, and Magicpin require their official native app for bill pay;
+  ///   falls back cleanly with an option to open Table Booking inside PriceBite.
   static Future<bool> openPlatformPayBill({
     required BuildContext context,
     required String platformName,
     required String deepLinkUrl,
     required String webFallbackUrl,
+    String? platformKey,
+    String? restaurantName,
   }) async {
+    final normKey = _normalizeKey(platformKey ?? platformName);
+    final config = PlatformSessionService.configFor(normKey);
+
+    if (config != null && config.supportsWebPayBill) {
+      final targetUrl = PlatformSessionService.resolveWebUrl(
+        platformKey: normKey,
+        mode: PlatformWebMode.payBill,
+        restaurantWebUrl: webFallbackUrl,
+      );
+      if (context.mounted) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PlatformWebViewScreen(
+              platformKey: normKey,
+              mode: PlatformWebMode.payBill,
+              initialUrl: targetUrl,
+              restaurantName: restaurantName ?? platformName,
+            ),
+          ),
+        );
+      }
+      return true;
+    }
+
     bool launched = false;
 
-    // 1. Try deep link first if provided (prefer native app directly)
+    // 1. Try restaurant native deep link first
     if (deepLinkUrl.isNotEmpty) {
       final deepUri = Uri.tryParse(deepLinkUrl);
       if (deepUri != null) {
         try {
-          // Attempt to open in native non-browser application first
           launched = await launchUrl(
             deepUri,
             mode: LaunchMode.externalNonBrowserApplication,
@@ -81,8 +137,6 @@ class AppLauncherService {
         } catch (_) {
           launched = false;
         }
-
-        // If native non-browser app was not launched, try standard external application
         if (!launched) {
           try {
             launched = await launchUrl(
@@ -96,26 +150,6 @@ class AppLauncherService {
       }
     }
 
-    // Fall back to web URL if deep link wasn't launched
-    if (!launched && webFallbackUrl.isNotEmpty) {
-      final webUri = Uri.tryParse(webFallbackUrl);
-      if (webUri != null) {
-        try {
-          launched = await launchUrl(
-            webUri,
-            mode: LaunchMode.externalApplication,
-          );
-        } catch (_) {
-          launched = false;
-        }
-      }
-    }
-
-    // Last resort fallback
-    if (!launched) {
-      launched = await openPlatform(platformName);
-    }
-
     if (context.mounted) {
       if (launched) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -125,7 +159,7 @@ class AppLauncherService {
                 const Icon(Icons.check_circle, color: Colors.white, size: 20),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text('Redirecting to $platformName to complete payment...'),
+                  child: Text('Opening $platformName app to pay bill...'),
                 ),
               ],
             ),
@@ -135,13 +169,29 @@ class AppLauncherService {
           ),
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not open $platformName or its website.'),
-            backgroundColor: Theme.of(context).colorScheme.error,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Pay Bill requires the $platformName app — table booking works right here.',
+              ),
+              duration: const Duration(seconds: 4),
+              behavior: SnackBarBehavior.floating,
+              action: SnackBarAction(
+                label: 'Book Here',
+                onPressed: () {
+                  openPlatformBookSeat(
+                    context: context,
+                    platformKey: normKey,
+                    platformName: platformName,
+                    webUrl: webFallbackUrl,
+                    restaurantName: restaurantName,
+                  );
+                },
+              ),
+            ),
+          );
       }
     }
 

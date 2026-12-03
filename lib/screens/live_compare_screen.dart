@@ -15,9 +15,11 @@ import '../services/google_maps_service.dart';
 import '../services/history_storage_service.dart';
 import '../services/nearby_service.dart';
 import '../services/offer_service.dart';
+import '../services/platform_session_service.dart';
 import '../services/restaurant_media_service.dart';
 import '../services/saved_restaurants_service.dart';
 import '../services/share_receiver_service.dart';
+import '../widgets/compare_bill_controls.dart';
 import '../widgets/photo_gallery_viewer.dart';
 import '../widgets/restaurant_thumbnail.dart';
 
@@ -32,6 +34,9 @@ class LiveCompareScreen extends StatefulWidget {
   final double? restaurantLat;
   final double? restaurantLng;
   final Restaurant? restaurant;
+  final double? initialBill;
+  final double? initialNotEligible;
+  final int? initialSplitCount;
 
   const LiveCompareScreen({
     super.key,
@@ -45,6 +50,9 @@ class LiveCompareScreen extends StatefulWidget {
     this.restaurantLat,
     this.restaurantLng,
     this.restaurant,
+    this.initialBill,
+    this.initialNotEligible,
+    this.initialSplitCount,
   });
 
   @override
@@ -54,7 +62,8 @@ class LiveCompareScreen extends StatefulWidget {
 class _LiveCompareScreenState extends State<LiveCompareScreen> {
   final OfferService _offerService = OfferService();
   final HistoryStorageService _historyService = const HistoryStorageService();
-  final TextEditingController _billController = TextEditingController(text: '1500');
+  late final TextEditingController _billController;
+  late final TextEditingController _nonEligibleController;
 
   Mode _mode = Mode.walkin;
   List<QuoteResult> _quotes = [];
@@ -62,7 +71,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   bool _hasFetched = false;
   String? _fetchError;
   final Set<String> _recordedDeals = {};
-  String _selectedCard = 'all';
+  String _selectedCard = 'mine';
+  int _splitCount = 1;
+  bool _showSplitAndExcluded = false;
   bool _hasEazyDinerPrime = false;
   bool _isSaved = false;
   RestaurantMediaBundle _media = const RestaurantMediaBundle();
@@ -109,6 +120,23 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   @override
   void initState() {
     super.initState();
+    _billController = TextEditingController(
+      text: widget.initialBill != null && widget.initialBill! > 0
+          ? widget.initialBill!.toStringAsFixed(0)
+          : '1500',
+    );
+    _nonEligibleController = TextEditingController(
+      text: widget.initialNotEligible != null && widget.initialNotEligible! > 0
+          ? widget.initialNotEligible!.toStringAsFixed(0)
+          : '',
+    );
+    _splitCount = widget.initialSplitCount != null && widget.initialSplitCount! > 1
+        ? widget.initialSplitCount!
+        : 1;
+    if ((double.tryParse(_nonEligibleController.text) ?? 0.0) > 0 || _splitCount > 1) {
+      _showSplitAndExcluded = true;
+    }
+
     final rest = widget.restaurant;
     if (rest != null) {
       final seedGallery = <String>[
@@ -124,6 +152,13 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
     _loadSavedState();
     _checkLinks();
+  }
+
+  @override
+  void dispose() {
+    _billController.dispose();
+    _nonEligibleController.dispose();
+    super.dispose();
   }
 
   String? get _effectivePhone {
@@ -447,19 +482,21 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
 
   Future<void> _checkLinks() async {
     final settings = await _offerService.loadSettings();
-    if (settings.cards.isEmpty) {
-      _selectedCard = 'none';
-    } else if (settings.cards.contains('all') || settings.cards.contains('any')) {
-      _selectedCard = 'all';
-    } else {
-      _selectedCard = settings.cards.first.toLowerCase();
-    }
     _hasEazyDinerPrime = settings.hasEazyDinerPrime;
     await _ensureLocation();
     final links = await _offerService.loadLinks(widget.restaurantId);
     unawaited(_loadVenueDetails());
     unawaited(_loadVenueMedia(links));
     unawaited(_fetchQuotes());
+  }
+
+  List<String>? _overrideCardsForSelection() {
+    return switch (_selectedCard) {
+      'mine' => null,
+      'all' => const ['all'],
+      'none' => const <String>[],
+      _ => [_selectedCard],
+    };
   }
 
   Future<void> _toggleEazyDinerPrime() async {
@@ -476,61 +513,13 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
   }
 
-  void _onCardSelected(String cardKey) async {
+  void _onCardSelected(String cardKey) {
     HapticFeedback.selectionClick();
+    // Session-only preview selection — never mutates persisted user card settings
     setState(() {
       _selectedCard = cardKey;
     });
-    final settings = await _offerService.loadSettings();
-    if (cardKey == 'none') {
-      settings.cards = [];
-    } else if (cardKey == 'all') {
-      settings.cards = ['all'];
-    } else {
-      settings.cards = [cardKey];
-    }
-    await _offerService.saveSettings(settings);
     _fetchQuotes();
-  }
-
-  Widget _buildCardChip(String label, String cardKey, IconData icon) {
-    final isSelected = _selectedCard == cardKey;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: FilterChip(
-        selected: isSelected,
-        showCheckmark: false,
-        avatar: Icon(
-          icon,
-          size: 13,
-          color: isSelected ? Colors.white : const Color(0xFF0D8F4F),
-        ),
-        label: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-            color: isSelected ? Colors.white : (isDark ? Colors.white70 : Colors.black87),
-          ),
-        ),
-        selectedColor: const Color(0xFF0D8F4F),
-        backgroundColor: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.05),
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
-        visualDensity: VisualDensity.compact,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(
-            color: isSelected ? const Color(0xFF0D8F4F) : (isDark ? Colors.white24 : Colors.grey.withValues(alpha: 0.3)),
-            width: 0.8,
-          ),
-        ),
-        onSelected: (_) {
-          HapticFeedback.selectionClick();
-          _onCardSelected(cardKey);
-        },
-      ),
-    );
   }
 
   Future<void> _fetchQuotes() async {
@@ -541,6 +530,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       );
       return;
     }
+    final notEligible = double.tryParse(_nonEligibleController.text) ?? 0.0;
     setState(() {
       _isLoading = true;
       _fetchError = null;
@@ -550,12 +540,15 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       final results = await _offerService.getRankedQuotes(
         restaurantId: widget.restaurantId,
         bill: bill,
+        notEligible: notEligible,
+        splitCount: _splitCount,
         mode: _mode,
         restaurantName: widget.restaurantName,
         lat: coords?.lat ?? _resolvedLat,
         lng: coords?.lng ?? _resolvedLng,
         locationHint: _locationHint,
         hasExactBranchCoords: _hasExactBranchCoords,
+        overrideCards: _overrideCardsForSelection(),
       );
       final updatedLinks = await _offerService.loadLinks(widget.restaurantId);
       if (mounted) {
@@ -564,7 +557,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
           _isLoading = false;
           _hasFetched = true;
         });
-        _loadVenueMedia(updatedLinks, forceRefresh: true);
+        if (!_media.hasAnyMedia) {
+          _loadVenueMedia(updatedLinks, forceRefresh: false);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -576,7 +571,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
   }
 
-  Future<void> _launchApp(Site site) async {
+  Future<void> _launchPlatformFlow(Site site, {required bool isBookSeat}) async {
     HapticFeedback.lightImpact();
     final style = _styles[site]!;
     final coords = await _ensureLocation();
@@ -756,28 +751,34 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
           ? _parsedRestaurantQuery!
           : widget.restaurantName;
       final q = Uri.encodeComponent(cleanQuery);
-      if (site == Site.magicpin) {
-        if (!mounted) return;
-        await AppLauncherService.openPlatformPayBill(
+      final fallbackWebUrl = switch (site) {
+        Site.swiggy => _swiggyCity.isNotEmpty
+            ? 'https://www.swiggy.com/dineout/$_swiggyCity'
+            : 'https://www.swiggy.com/dineout',
+        Site.district => 'https://www.district.in/search?tab=dining&q=$q',
+        Site.eazydiner => _eazyCitySlug.isNotEmpty
+            ? 'https://www.eazydiner.com/$_eazyCitySlug/restaurants?q=$q'
+            : 'https://www.eazydiner.com/search?q=$q',
+        Site.magicpin => 'https://magicpin.in/search?query=$q',
+      };
+      if (!mounted) return;
+      if (isBookSeat) {
+        await AppLauncherService.openPlatformBookSeat(
           context: context,
-          platformName: 'Magicpin',
-          deepLinkUrl: 'magicpin://search?query=$q',
-          webFallbackUrl: 'https://magicpin.in/search?query=$q',
+          platformKey: style.schemeKey,
+          platformName: style.name,
+          webUrl: fallbackWebUrl,
+          restaurantName: widget.restaurantName,
         );
       } else {
-        final url = switch (site) {
-          Site.swiggy => _swiggyCity.isNotEmpty
-              ? 'https://www.swiggy.com/dineout/$_swiggyCity'
-              : 'https://www.swiggy.com/dineout',
-          Site.district => 'https://www.district.in/search?tab=dining&q=$q',
-          Site.eazydiner => _eazyCitySlug.isNotEmpty
-              ? 'https://www.eazydiner.com/$_eazyCitySlug/restaurants?q=$q'
-              : 'https://www.eazydiner.com/search?q=$q',
-          Site.magicpin => 'https://magicpin.in/search?query=$q',
-        };
-        try {
-          await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-        } catch (_) {}
+        await AppLauncherService.openPlatformPayBill(
+          context: context,
+          platformName: style.name,
+          platformKey: style.schemeKey,
+          restaurantName: widget.restaurantName,
+          deepLinkUrl: site == Site.magicpin ? 'magicpin://search?query=$q' : '',
+          webFallbackUrl: fallbackWebUrl,
+        );
       }
       return;
     }
@@ -812,7 +813,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       case Site.magicpin:
         final isNumericId =
             targetLink.id != null && RegExp(r'^\d+$').hasMatch(targetLink.id!);
-        if (_mode == Mode.booking && isNumericId) {
+        if (isBookSeat && isNumericId) {
           deepLink = 'magicpin://booking?merchantUserId=${targetLink.id}';
         } else if (targetLink.fetchUrl.startsWith('magicpin://')) {
           deepLink = targetLink.fetchUrl;
@@ -832,12 +833,24 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
 
     if (!mounted) return;
-    await AppLauncherService.openPlatformPayBill(
-      context: context,
-      platformName: style.name,
-      deepLinkUrl: deepLink,
-      webFallbackUrl: webFallback,
-    );
+    if (isBookSeat) {
+      await AppLauncherService.openPlatformBookSeat(
+        context: context,
+        platformKey: style.schemeKey,
+        platformName: style.name,
+        webUrl: webFallback,
+        restaurantName: widget.restaurantName,
+      );
+    } else {
+      await AppLauncherService.openPlatformPayBill(
+        context: context,
+        platformName: style.name,
+        platformKey: style.schemeKey,
+        restaurantName: widget.restaurantName,
+        deepLinkUrl: deepLink,
+        webFallbackUrl: webFallback,
+      );
+    }
   }
 
   Future<void> _recordDealUsed(Quote q) async {
@@ -938,16 +951,19 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             bankOfferPercent: item.bank?.percent ?? 0.0,
             bankOfferCap: item.bank?.cap,
             convenienceFee: item.fee,
-            cashbackValue: item.credit,
+            cashbackValue: item.earnLater + item.cashbackLater,
           );
         })
         .toList();
 
     final savedComp = SavedDineOutComparison(
       id: 'deal_${DateTime.now().millisecondsSinceEpoch}',
+      restaurantId: widget.restaurantId,
+      restaurantJson: widget.restaurant?.toJson(),
       restaurantName: widget.restaurantName,
       totalBill: q.bill,
-      notEligibleAmount: 0.0,
+      notEligibleAmount: q.notEligible,
+      splitCount: _splitCount,
       createdAt: DateTime.now(),
       quotes: dineOutQuotes,
     );
@@ -1025,15 +1041,34 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    addressLine,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isDark ? Colors.white70 : Colors.black54,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        addressLine,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark ? Colors.white70 : Colors.black54,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (rest != null && rest.aliases.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Also listed as ${rest.aliases.join(', ')}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF0D8F4F),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 if (effectiveOpenNow != null) ...[
@@ -1347,113 +1382,31 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       body: Column(
         children: [
           _buildVenueOverviewStrip(context),
-          // Input Bar: Walkin vs Prebook toggle + Bill Input
-          Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-            color: Theme.of(context).colorScheme.surface,
-            child: Column(
-              children: [
-                SegmentedButton<Mode>(
-                  segments: const [
-                    ButtonSegment(
-                      value: Mode.walkin,
-                      label: Text('🚶 Walk-in'),
-                      icon: Icon(Icons.directions_walk, size: 16),
-                    ),
-                    ButtonSegment(
-                      value: Mode.booking,
-                      label: Text('📅 Pre-book'),
-                      icon: Icon(Icons.calendar_today, size: 16),
-                    ),
-                  ],
-                  selected: {_mode},
-                  onSelectionChanged: (s) {
-                    HapticFeedback.mediumImpact();
-                    setState(() {
-                      _mode = s.first;
-                      _hasFetched = false;
-                    });
-                    _fetchQuotes();
-                  },
-                  style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _billController,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))],
-                        decoration: const InputDecoration(
-                          labelText: 'Total Bill (incl. taxes)',
-                          prefixText: '₹ ',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        onChanged: (_) => setState(() => _hasFetched = false),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton.icon(
-                      onPressed: _isLoading
-                          ? null
-                          : () {
-                              HapticFeedback.lightImpact();
-                              _fetchQuotes();
-                            },
-                      icon: _isLoading
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.compare_arrows, size: 18),
-                      label: const Text('Compare'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                // Bank Card Offer Stacking Row
-                Row(
-                  children: [
-                    const Icon(Icons.credit_card, size: 14, color: Color(0xFF0D8F4F)),
-                    const SizedBox(width: 5),
-                    const Text(
-                      'Bank Card Offer Stacking',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        _selectedCard == 'none'
-                            ? '(No card)'
-                            : (_selectedCard == 'all' ? '(Best bank offer stacked)' : '(${_selectedCard.toUpperCase()} offer stacked)'),
-                        style: TextStyle(fontSize: 10.5, color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _buildCardChip('All Cards', 'all', Icons.auto_awesome),
-                      _buildCardChip('HDFC', 'hdfc', Icons.credit_card),
-                      _buildCardChip('ICICI', 'icici', Icons.credit_card),
-                      _buildCardChip('IndusInd', 'indusind', Icons.credit_card),
-                      _buildCardChip('Axis', 'axis', Icons.credit_card),
-                      _buildCardChip('Kotak', 'kotak', Icons.credit_card),
-                      _buildCardChip('SBI', 'sbi', Icons.credit_card),
-                      _buildCardChip('UPI', 'upi', Icons.account_balance),
-                      _buildCardChip('No Card', 'none', Icons.close),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+          CompareBillControls(
+            mode: _mode,
+            onModeChanged: (newMode) {
+              setState(() {
+                _mode = newMode;
+                _hasFetched = false;
+              });
+              _fetchQuotes();
+            },
+            billController: _billController,
+            nonEligibleController: _nonEligibleController,
+            splitCount: _splitCount,
+            onSplitChanged: (count) {
+              setState(() => _splitCount = count);
+              _fetchQuotes();
+            },
+            showSplitAndExcluded: _showSplitAndExcluded,
+            onToggleSplitAndExcluded: () {
+              setState(() => _showSplitAndExcluded = !_showSplitAndExcluded);
+            },
+            isLoading: _isLoading,
+            onCompare: _fetchQuotes,
+            onInputsChanged: () => setState(() => _hasFetched = false),
+            selectedCard: _selectedCard,
+            onCardSelected: _onCardSelected,
           ),
           const Divider(height: 1),
 
@@ -1478,7 +1431,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Searching District, Swiggy Dineout & EazyDiner...',
+              'Checking District, Swiggy Dineout, EazyDiner & Magicpin...',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ],
@@ -1699,6 +1652,20 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               ),
             ],
           ),
+          if (q.notEligible > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Eligible base ₹${q.eligibleBill.round()} (excl. ₹${q.notEligible.round()} non-eligible)',
+              style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 11.5),
+            ),
+          ],
+          if (q.splitCount > 1) ...[
+            const SizedBox(height: 4),
+            Text(
+              '₹${q.perPersonPay.round()} per person (split ÷${q.splitCount})',
+              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w700),
+            ),
+          ],
           if (q.earnLater > 0 || q.cashbackLater > 0) ...[
             const SizedBox(height: 8),
             Text(
@@ -1710,12 +1677,12 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
           const Divider(color: Colors.white24, height: 1),
           const SizedBox(height: 12),
 
-          // Actions
+          // Actions: Separate Book Seat (In-App WebView) and Pay Bill (WebView / Native App)
           Row(
             children: [
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: () => _launchApp(q.site),
+                  onPressed: () => _launchPlatformFlow(q.site, isBookSeat: true),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.white,
                     foregroundColor: const Color(0xFF0D8F4F),
@@ -1723,24 +1690,45 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  icon: const Icon(Icons.open_in_new, size: 16),
-                  label: Text('Open ${style.name}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  icon: const Icon(Icons.event_seat_rounded, size: 15),
+                  label: const Text('Book Seat', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: isUsed ? null : () {
-                  HapticFeedback.mediumImpact();
-                  _recordDealUsed(q);
-                },
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => _launchPlatformFlow(q.site, isBookSeat: false),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.white.withValues(alpha: 0.18),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    side: const BorderSide(color: Colors.white70),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: Icon(
+                    PlatformSessionService.configFor(q.site.name)?.supportsWebPayBill == true
+                        ? Icons.payments_outlined
+                        : Icons.open_in_new,
+                    size: 15,
+                  ),
+                  label: const Text('Pay Bill', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.outlined(
+                onPressed: isUsed
+                    ? null
+                    : () {
+                        HapticFeedback.mediumImpact();
+                        _recordDealUsed(q);
+                      },
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.white,
                   side: const BorderSide(color: Colors.white70),
-                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                icon: Icon(isUsed ? Icons.check_circle : Icons.bookmark_add_outlined, size: 16),
-                label: Text(isUsed ? 'Recorded' : 'Used Deal', style: const TextStyle(fontSize: 12)),
+                icon: Icon(isUsed ? Icons.check_circle : Icons.bookmark_add_outlined, size: 18),
+                tooltip: isUsed ? 'Recorded' : 'Record Used Deal',
               ),
             ],
           ),
@@ -1780,9 +1768,34 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    style.name,
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          style.name,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: q.isEstimated
+                              ? Colors.amber.withValues(alpha: 0.16)
+                              : const Color(0xFF0D8F4F).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          q.isEstimated ? 'ESTIMATED' : 'LIVE',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            color: q.isEstimated ? Colors.orange.shade700 : const Color(0xFF0D8F4F),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 if (isWinner)
@@ -1814,6 +1827,10 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
 
             // Breakdown
             _row('Original Bill', '₹${q.bill.round()}'),
+            if (q.notEligible > 0) ...[
+              _row('Alcohol / Excluded', '₹${q.notEligible.round()}', color: Colors.grey),
+              _row('Eligible Base', '₹${q.eligibleBill.round()}'),
+            ],
             _row(q.offer.title, '−₹${q.flatDisc.round()}', color: const Color(0xFF0D8F4F)),
             if (q.bankDisc > 0 && q.bank != null)
               _row(q.bank!.title, '−₹${q.bankDisc.round()}', color: Colors.blue),
@@ -1836,10 +1853,20 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('You Pay Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('You Pay Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                    if (q.splitCount > 1)
+                      Text(
+                        '₹${q.perPersonPay.round()} / person (÷${q.splitCount})',
+                        style: const TextStyle(fontSize: 11, color: Color(0xFF0D8F4F), fontWeight: FontWeight.w600),
+                      ),
+                  ],
+                ),
                 Text(
                   '₹${q.payNow.round()}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
               ],
             ),
@@ -2021,23 +2048,42 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
 
             const SizedBox(height: 10),
 
-            // Card Action Buttons
+            // Card Action Buttons: Book Seat (WebView) + Pay Bill (WebView / Native App)
             Row(
               children: [
                 Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: () => _launchPlatformFlow(q.site, isBookSeat: true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: style.color.withValues(alpha: 0.12),
+                      foregroundColor: style.color,
+                      visualDensity: VisualDensity.compact,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    icon: const Icon(Icons.event_seat_rounded, size: 14),
+                    label: const Text('Book Seat', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => _launchApp(q.site),
+                    onPressed: () => _launchPlatformFlow(q.site, isBookSeat: false),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: style.color,
                       side: BorderSide(color: style.color.withValues(alpha: 0.5)),
                       visualDensity: VisualDensity.compact,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.open_in_new, size: 14),
-                    label: Text('Open ${style.name}', style: const TextStyle(fontSize: 12)),
+                    icon: Icon(
+                      PlatformSessionService.configFor(q.site.name)?.supportsWebPayBill == true
+                          ? Icons.payments_outlined
+                          : Icons.open_in_new,
+                      size: 14,
+                    ),
+                    label: const Text('Pay Bill', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 IconButton.outlined(
                   onPressed: isUsed ? null : () {
                     HapticFeedback.mediumImpact();

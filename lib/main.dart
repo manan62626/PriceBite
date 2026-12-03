@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/linking.dart';
+import 'models/restaurant_deal.dart';
 import 'models/saved_dine_out_comparison.dart';
 import 'screens/dine_out_history_screen.dart';
 import 'screens/home_restaurants_screen.dart';
@@ -186,12 +187,24 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
   }
 
   void _onReopenComparison(SavedDineOutComparison comparison) {
+    final snapshot = comparison.restaurantJson != null
+        ? Restaurant.fromJson(comparison.restaurantJson!)
+        : null;
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => LiveCompareScreen(
-          restaurantId: comparison.id,
-          restaurantName: comparison.restaurantName,
+          restaurantId: comparison.restaurantId ?? snapshot?.id ?? comparison.id,
+          restaurantName: snapshot?.name ?? comparison.restaurantName,
+          restaurant: snapshot,
+          restaurantEmoji: snapshot?.iconEmoji ?? '🍽️',
+          restaurantArea: snapshot?.area,
+          restaurantCity: snapshot?.city,
+          restaurantLat: snapshot?.lat,
+          restaurantLng: snapshot?.lng,
+          initialBill: comparison.totalBill > 0 ? comparison.totalBill : null,
+          initialNotEligible: comparison.notEligibleAmount > 0 ? comparison.notEligibleAmount : null,
+          initialSplitCount: comparison.splitCount > 1 ? comparison.splitCount : null,
         ),
       ),
     );

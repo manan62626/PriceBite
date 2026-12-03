@@ -177,34 +177,38 @@ class DineOutDetailSheet extends StatelessWidget {
                           }),
                         ],
                         rows: [
-                          _buildRow('Offer Type', (b) => b.quote.offerType.displayName),
-                          _buildRow('Total Bill', (b) => DineOutCalculator.formatRupees(b.bill)),
-                          _buildRow('Non-eligible (alcohol, etc.)', (b) => DineOutCalculator.formatRupees(b.notEligible)),
-                          _buildRow('Eligible Base', (b) => DineOutCalculator.formatRupees(b.eligible)),
+                          _buildRow('Offer Type', evaluation.rankedBreakdowns, (b) => b.quote.offerType.displayName),
+                          _buildRow('Total Bill', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.bill)),
+                          _buildRow('Non-eligible (alcohol, etc.)', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.notEligible)),
+                          _buildRow('Eligible Base', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.eligible)),
                           _buildRow(
                             'Platform Discount',
+                            evaluation.rankedBreakdowns,
                             (b) => '- ${DineOutCalculator.formatRupees(b.platformDiscount)}',
                             textColor: Colors.green,
                           ),
-                          _buildRow('After Platform Discount', (b) => DineOutCalculator.formatRupees(b.afterPlatform)),
+                          _buildRow('After Platform Discount', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.afterPlatform)),
                           _buildRow(
                             'Bank Discount',
+                            evaluation.rankedBreakdowns,
                             (b) => b.bankDiscount > 0
                                 ? '- ${DineOutCalculator.formatRupees(b.bankDiscount)} (${b.quote.bankName ?? "Bank"})'
                                 : '₹0',
                             textColor: Colors.green,
                           ),
-                          _buildRow('Convenience Fee', (b) => '+ ${DineOutCalculator.formatRupees(b.quote.convenienceFee)}'),
-                          _buildRow('Payable at Restaurant', (b) => DineOutCalculator.formatRupees(b.payable), isBold: true),
+                          _buildRow('Convenience Fee', evaluation.rankedBreakdowns, (b) => '+ ${DineOutCalculator.formatRupees(b.quote.convenienceFee)}'),
+                          _buildRow('Payable at Restaurant', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.payable), isBold: true),
                           _buildRow(
                             'Booking Fee Paid',
+                            evaluation.rankedBreakdowns,
                             (b) => b.quote.bookingAmount > 0
                                 ? '${DineOutCalculator.formatRupees(b.quote.bookingAmount)} (${b.quote.isBookingAdjusted ? "credited" : "extra"})'
                                 : '₹0',
                           ),
-                          _buildRow('Total Out-of-pocket', (b) => DineOutCalculator.formatRupees(b.totalSpent), isBold: true),
+                          _buildRow('Total Out-of-pocket', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.totalSpent), isBold: true),
                           _buildRow(
                             'Cashback / Points',
+                            evaluation.rankedBreakdowns,
                             (b) => b.quote.cashbackValue > 0
                                 ? '- ${DineOutCalculator.formatRupees(b.quote.cashbackValue)}'
                                 : '₹0',
@@ -212,6 +216,7 @@ class DineOutDetailSheet extends StatelessWidget {
                           ),
                           _buildRow(
                             'EFFECTIVE COST',
+                            evaluation.rankedBreakdowns,
                             (b) => DineOutCalculator.formatRupees(b.effectiveCost),
                             isBold: true,
                             isFinal: true,
@@ -219,6 +224,7 @@ class DineOutDetailSheet extends StatelessWidget {
                           ),
                           _buildRow(
                             'Savings vs Direct Bill',
+                            evaluation.rankedBreakdowns,
                             (b) => '${DineOutCalculator.formatRupees(b.savingsVsBill)} saved',
                             isBold: true,
                             textColor: AppTheme.cheapestGreen,
@@ -259,12 +265,16 @@ class DineOutDetailSheet extends StatelessWidget {
 
   DataRow _buildRow(
     String label,
+    List<DineOutBreakdown> rankedBreakdowns,
     String Function(DineOutBreakdown b) extractor, {
     bool isBold = false,
     bool isFinal = false,
     Color? textColor,
     String? winnerId,
   }) {
+    final breakdownByQuoteId = {
+      for (final b in rankedBreakdowns) b.quote.id: b,
+    };
     return DataRow(
       cells: [
         DataCell(
@@ -277,11 +287,12 @@ class DineOutDetailSheet extends StatelessWidget {
           ),
         ),
         ...comparison.quotes.map((q) {
-          final breakdown = DineOutCalculator.calculateBreakdown(
-            bill: comparison.totalBill,
-            notEligible: comparison.notEligibleAmount,
-            quote: q,
-          );
+          final breakdown = breakdownByQuoteId[q.id] ??
+              DineOutCalculator.calculateBreakdown(
+                bill: comparison.totalBill,
+                notEligible: comparison.notEligibleAmount,
+                quote: q,
+              );
           final isWinner = winnerId == q.id;
 
           return DataCell(
@@ -290,9 +301,7 @@ class DineOutDetailSheet extends StatelessWidget {
               style: TextStyle(
                 fontWeight: isBold || isFinal ? FontWeight.bold : FontWeight.normal,
                 fontSize: isFinal ? 14 : 12,
-                color: isFinal && isWinner
-                    ? AppTheme.cheapestGreen
-                    : (textColor ?? (isFinal ? Colors.black87 : null)),
+                color: isFinal && isWinner ? AppTheme.cheapestGreen : textColor,
               ),
             ),
           );

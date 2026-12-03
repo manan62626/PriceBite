@@ -1,6 +1,8 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'dart:math' as math;
+import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/http_client.dart';
 import '../models/restaurant_deal.dart';
 
 /// Verified restaurant details resolved from Google Places API (New).
@@ -37,7 +39,8 @@ class GoogleMapsService {
   static const String _envApiKey = String.fromEnvironment('GOOGLE_MAPS_API_KEY');
   static const String _prefKey = 'gmaps_api_key';
   static const String _solutionId = 'gmp_git_agentskills_v1';
-  static final Map<String, GoogleVenueDetails?> _venueCache = {};
+  static final LruMap<String, GoogleVenueDetails?> _venueCache =
+      LruMap<String, GoogleVenueDetails?>(maxEntries: 200);
 
   static Future<String?> getApiKey() async {
     if (_envApiKey.trim().isNotEmpty) return _envApiKey.trim();
@@ -81,20 +84,21 @@ class GoogleMapsService {
     if (apiKey == null) return null;
 
     try {
+      final hasBias = biasLat != null && biasLng != null;
       final body = <String, dynamic>{
         'textQuery': cleanParts.join(', '),
-        'includedType': 'restaurant',
-        'maxResultCount': 1,
-        if (biasLat != null && biasLng != null)
+        'maxResultCount': 5,
+        if (hasBias)
           'locationBias': {
             'circle': {
               'center': {'latitude': biasLat, 'longitude': biasLng},
-              'radius': 25000.0,
+              // Tight 2.5km bias avoids matching same-name franchises in distant cities
+              'radius': 2500.0,
             },
           },
       };
 
-      final res = await http
+      final res = await AppHttpClient.instance
           .post(
             Uri.parse('https://places.googleapis.com/v1/places:searchText'),
             headers: {
@@ -114,13 +118,54 @@ class GoogleMapsService {
       }
 
       final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      final places = data['places'] as List? ?? [];
+      final places = (data['places'] as List? ?? []).whereType<Map<String, dynamic>>().toList();
       if (places.isEmpty) {
         _venueCache[cacheKey] = null;
         return null;
       }
 
-      final p = places.first as Map<String, dynamic>;
+      final targetTokens = restaurantName
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+          .split(RegExp(r'\s+'))
+          .where((t) => t.length > 1)
+          .toSet();
+
+      Map<String, dynamic> p = places.first;
+      double bestScore = -1e9;
+      for (final cand in places) {
+        final cName = ((cand['displayName'] as Map?)?['text']?.toString() ?? '').toLowerCase();
+        final cTokens = cName
+            .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+            .split(RegExp(r'\s+'))
+            .where((t) => t.length > 1)
+            .toSet();
+        int overlap = 0;
+        for (final t in targetTokens) {
+          if (cTokens.any((ct) => ct == t || ct.startsWith(t) || t.startsWith(ct))) {
+            overlap++;
+          }
+        }
+        final ratio = targetTokens.isEmpty ? 0.0 : overlap / targetTokens.length;
+        double distPenalty = 0.0;
+        if (hasBias) {
+          final cloc = cand['location'] as Map<String, dynamic>?;
+          final cLat = (cloc?['latitude'] as num?)?.toDouble();
+          final cLng = (cloc?['longitude'] as num?)?.toDouble();
+          if (cLat != null && cLng != null) {
+            final meters = Geolocator.distanceBetween(biasLat, biasLng, cLat, cLng);
+            // Strongly favor candidates within 600m and penalize >2km distant branches
+            distPenalty = meters <= 150
+                ? -3.0
+                : (meters <= 800 ? -1.5 : math.min(6.0, meters / 1500.0));
+          }
+        }
+        final score = (ratio * 5.0) - distPenalty;
+        if (score > bestScore) {
+          bestScore = score;
+          p = cand;
+        }
+      }
       final loc = p['location'] as Map<String, dynamic>?;
       final pLat = (loc?['latitude'] as num?)?.toDouble();
       final pLng = (loc?['longitude'] as num?)?.toDouble();
@@ -177,7 +222,7 @@ class GoogleMapsService {
     final textQuery = queryParts.join(', ');
 
     try {
-      final res = await http
+      final res = await AppHttpClient.instance
           .post(
             Uri.parse('https://places.googleapis.com/v1/places:searchText'),
             headers: {
@@ -188,7 +233,6 @@ class GoogleMapsService {
             },
             body: jsonEncode({
               'textQuery': textQuery,
-              'includedType': 'restaurant',
               'maxResultCount': 1,
               'locationBias': {
                 'circle': {
@@ -269,7 +313,7 @@ class GoogleMapsService {
             },
           }).toList();
 
-      final res = await http
+      final res = await AppHttpClient.instance
           .post(
             Uri.parse('https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix'),
             headers: {
