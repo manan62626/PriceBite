@@ -11,6 +11,8 @@ class SavedDineOutComparison {
   final double totalBill;
   final double notEligibleAmount;
   final int splitCount;
+  final DateTime? bookingDate;
+  final String? bookingSlot;
   final DateTime createdAt;
   final List<DineOutQuote> quotes;
 
@@ -22,6 +24,8 @@ class SavedDineOutComparison {
     required this.totalBill,
     required this.notEligibleAmount,
     this.splitCount = 1,
+    this.bookingDate,
+    this.bookingSlot,
     required this.createdAt,
     required this.quotes,
   });
@@ -51,6 +55,8 @@ class SavedDineOutComparison {
       'totalBill': totalBill,
       'notEligibleAmount': notEligibleAmount,
       if (splitCount > 1) 'splitCount': splitCount,
+      if (bookingDate != null) 'bookingDate': bookingDate!.toIso8601String(),
+      if (bookingSlot != null && bookingSlot!.isNotEmpty) 'bookingSlot': bookingSlot,
       'createdAt': createdAt.toIso8601String(),
       'quotes': quotes.map((q) => q.toMap()).toList(),
     };
@@ -65,6 +71,10 @@ class SavedDineOutComparison {
       totalBill: (map['totalBill'] as num?)?.toDouble() ?? 0.0,
       notEligibleAmount: (map['notEligibleAmount'] as num?)?.toDouble() ?? 0.0,
       splitCount: (map['splitCount'] as num?)?.toInt() ?? 1,
+      bookingDate: map['bookingDate'] != null
+          ? DateTime.tryParse(map['bookingDate'] as String)
+          : null,
+      bookingSlot: map['bookingSlot'] as String?,
       createdAt: map['createdAt'] != null
           ? DateTime.tryParse(map['createdAt'] as String) ?? DateTime.now()
           : DateTime.now(),

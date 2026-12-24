@@ -26,10 +26,11 @@ void main() {
 
     // 2. Verify search bar on home page
     expect(find.byType(TextField), findsWidgets);
-    expect(find.textContaining('Search restaurants'), findsOneWidget);
+    expect(find.textContaining('Search restaurant'), findsOneWidget);
 
-    // 3. Verify navigation destinations (2 tabs)
+    // 3. Verify navigation destinations (3 tabs: Restaurants, Saved, History)
     expect(find.text('Restaurants'), findsOneWidget);
+    expect(find.text('Saved'), findsOneWidget);
     expect(find.text('History'), findsOneWidget);
 
     // 4. Navigate to History tab

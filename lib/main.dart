@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'core/linking.dart';
+import 'core/models.dart';
 import 'models/restaurant_deal.dart';
 import 'models/saved_dine_out_comparison.dart';
 import 'screens/dine_out_history_screen.dart';
@@ -12,6 +14,7 @@ import 'services/app_update_service.dart';
 import 'services/history_storage_service.dart';
 import 'services/share_receiver_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/background_webview_runner.dart';
 import 'widgets/pricebite_logo.dart';
 import 'widgets/update_dialog.dart';
 
@@ -28,18 +31,42 @@ class PriceBiteApp extends StatefulWidget {
 }
 
 class _PriceBiteAppState extends State<PriceBiteApp> {
+  static const _themePrefKey = 'pricebite_theme_mode_v1';
   ThemeMode _themeMode = ThemeMode.system;
 
-  void _toggleTheme() {
-    setState(() {
-      if (_themeMode == ThemeMode.light) {
-        _themeMode = ThemeMode.dark;
-      } else if (_themeMode == ThemeMode.dark) {
-        _themeMode = ThemeMode.system;
-      } else {
-        _themeMode = ThemeMode.light;
+  @override
+  void initState() {
+    super.initState();
+    _loadThemeMode();
+  }
+
+  Future<void> _loadThemeMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_themePrefKey);
+      if (!mounted || saved == null) return;
+      final match = ThemeMode.values.where((m) => m.name == saved);
+      if (match.isNotEmpty && match.first != _themeMode) {
+        setState(() => _themeMode = match.first);
       }
-    });
+    } catch (_) {}
+  }
+
+  Future<void> _saveThemeMode(ThemeMode mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_themePrefKey, mode.name);
+    } catch (_) {}
+  }
+
+  void _toggleTheme() {
+    final next = switch (_themeMode) {
+      ThemeMode.light => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.system,
+      ThemeMode.system => ThemeMode.light,
+    };
+    setState(() => _themeMode = next);
+    unawaited(_saveThemeMode(next));
   }
 
   IconData _getThemeIcon() {
@@ -203,8 +230,14 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
           restaurantLat: snapshot?.lat,
           restaurantLng: snapshot?.lng,
           initialBill: comparison.totalBill > 0 ? comparison.totalBill : null,
-          initialNotEligible: comparison.notEligibleAmount > 0 ? comparison.notEligibleAmount : null,
-          initialSplitCount: comparison.splitCount > 1 ? comparison.splitCount : null,
+          initialMode: (comparison.bookingDate != null || (comparison.bookingSlot ?? '').isNotEmpty)
+              ? Mode.booking
+              : null,
+          initialBookingDate: comparison.bookingDate,
+          initialBookingSlot: (comparison.bookingSlot != null &&
+                  BookingSlot.values.any((s) => s.name == comparison.bookingSlot))
+              ? BookingSlot.values.byName(comparison.bookingSlot!)
+              : null,
         ),
       ),
     );
@@ -234,16 +267,18 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
           const SizedBox(width: 8),
         ],
       ),
-      body: IndexedStack(
-        index: _currentIndex,
-        children: [
-          const HomeRestaurantsScreen(),
-          const SavedRestaurantsScreen(),
-          DineOutHistoryScreen(
-            storageService: _storageService,
-            onReopenComparison: _onReopenComparison,
-          ),
-        ],
+      body: StartupPlatformSyncHost(
+        child: IndexedStack(
+          index: _currentIndex,
+          children: [
+            const HomeRestaurantsScreen(),
+            const SavedRestaurantsScreen(),
+            DineOutHistoryScreen(
+              storageService: _storageService,
+              onReopenComparison: _onReopenComparison,
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,

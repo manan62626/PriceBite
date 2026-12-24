@@ -9,6 +9,7 @@ import '../google_maps_service.dart';
 import '../offer_service.dart';
 import '../restaurant_media_service.dart';
 import 'location_resolver.dart';
+import 'platform_discovery_service.dart';
 import 'restaurant_merger.dart';
 
 /// Platform-specific dining feed fetchers and multi-platform search runner.
@@ -173,16 +174,23 @@ class PlatformFeedFetchers {
                   nameLower.contains('bistro') ||
                   localityLower.contains('cafe');
 
-              final hasTableBooking = cfg.name.contains('Fine Dining') || isPubOrBar;
               final walkinDiscount = (item['magicpay_percent'] is num)
                   ? (item['magicpay_percent'] as num).toDouble()
                   : 0.0;
+              final itemType = (item['type'] ?? '').toString().toLowerCase();
+              final itemUrl = (item['url'] ?? '').toString().toLowerCase();
+              final voucherMsg = (item['voucher_savings'] ?? '').toString().trim();
+              final isVoucherDeal = itemType == 'voucher' ||
+                  itemUrl.contains('/vouchers/') ||
+                  voucherMsg.isNotEmpty;
               var prebookDiscount = 0.0;
-              if (hasTableBooking) {
-                final saveMsg = (item['save_percent_msg'] ?? item['voucher_savings'] ?? '').toString();
-                final m = RegExp(r'(\d+)').firstMatch(saveMsg);
+              final bwWidget = item['booking_widget'] ?? item['bookingWidget'];
+              if (bwWidget is Map) {
+                final val = '${bwWidget['title']?['value'] ?? bwWidget['value'] ?? ''}';
+                final m = RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(val);
                 if (m != null) prebookDiscount = double.tryParse(m.group(1)!) ?? 0.0;
               }
+              final hasTableBooking = prebookDiscount > 0;
 
               var finalEmoji = cfg.emoji;
               if (isPubOrBar) {
@@ -199,7 +207,21 @@ class PlatformFeedFetchers {
                 item['merchant_logo'],
               ]);
               final mpPhone = (item['merchant_mobile_number'] ?? '').toString().trim();
-              final isPureVeg = item['is_veg'] == true || subcats.any((s) => s.contains('pure veg'));
+              final mpCampaignTags = ((item['merchant']?['campaign_tag'] ?? item['campaign_tag']) as List?)
+                      ?.map((e) => e.toString().toLowerCase())
+                      .toList() ??
+                  const [];
+              final mpDescLower = (item['description'] ?? '').toString().toLowerCase();
+              final isPureVeg = item['is_veg'] == true ||
+                  item['is_veg'] == 1 ||
+                  item['pure_veg'] == true ||
+                  subcats.any((s) => s.contains('pure veg')) ||
+                  mpCampaignTags.any((t) => t == 'pure_veg' || t == 'pure veg') ||
+                  mpDescLower.contains('pure veg');
+              final hasJain = mpCampaignTags.any((t) => t.contains('jain')) ||
+                  subcats.any((s) => s.contains('jain')) ||
+                  mpDescLower.contains('jain');
+              final isNonVegOnly = mpCampaignTags.any((t) => t == 'non_veg' || t == 'non-veg');
 
               final restId = 'magicpin_$muid';
               final rest = Restaurant(
@@ -225,11 +247,15 @@ class PlatformFeedFetchers {
                 tags: [
                   'Going Out',
                   if (isPureVeg) 'Pure Veg',
+                  if (hasJain) 'Jain Options Available',
+                  if (!isPureVeg && (isNonVegOnly || nameLower.contains('chicken') || nameLower.contains('biryani') || nameLower.contains('kebab')))
+                    'Non-Veg',
                   if (isPubOrBar) ...['Pub & Drinks', 'Nightlife'],
                   if (isCafe) 'Cafe',
-                  if (walkinDiscount > 0) ...['Walk-in', '${walkinDiscount.toInt()}% OFF Walk-in'],
+                  if (!isVoucherDeal && walkinDiscount > 0) ...['Walk-in', '${walkinDiscount.toInt()}% OFF Walk-in'],
+                  if (isVoucherDeal && walkinDiscount > 0) ...['Voucher Deals', 'Up to ${walkinDiscount.toInt()}% Vouchers'],
                   if (hasTableBooking && prebookDiscount > 0) ...['Pre-book', '${prebookDiscount.toInt()}% OFF Pre-book'],
-                  if (walkinDiscount >= 25 || (hasTableBooking && prebookDiscount >= 25)) 'Best Offer',
+                  if ((!isVoucherDeal && walkinDiscount >= 25) || (hasTableBooking && prebookDiscount >= 25)) 'Best Offer',
                 ],
                 platformOffers: {
                   'magicpin': PlatformDiningOffer(
@@ -245,9 +271,14 @@ class PlatformFeedFetchers {
                     walkIn: OfferDetail(
                       percentage: walkinDiscount,
                       convenienceFee: 5.0,
-                      description: walkinDiscount > 0
-                          ? 'Save ${walkinDiscount.toInt()}% via Magicpay'
-                          : 'Pay bill via Magicpay',
+                      isVoucher: isVoucherDeal,
+                      description: isVoucherDeal
+                          ? (walkinDiscount > 0
+                              ? 'Up to ${walkinDiscount.toInt()}% on Prepaid Vouchers'
+                              : 'Prepaid Vouchers on Magicpin')
+                          : (walkinDiscount > 0
+                              ? 'Save ${walkinDiscount.toInt()}% via Magicpay'
+                              : 'Pay bill via Magicpay'),
                     ),
                     payBillDeepLink: deeplink,
                     payBillWebUrl: canonicalProfileUrl,
@@ -258,7 +289,7 @@ class PlatformFeedFetchers {
               toPersist.add((
                 id: restId,
                 links: [PlatformLink(Site.magicpin, canonicalProfileUrl, muid)],
-                walkin: walkinDiscount > 0 ? walkinDiscount : null,
+                walkin: (!isVoucherDeal && walkinDiscount > 0) ? walkinDiscount : null,
                 booking: hasTableBooking && prebookDiscount > 0 ? prebookDiscount : null,
               ));
               list.add(rest);
@@ -354,13 +385,18 @@ class PlatformFeedFetchers {
 
             final acceptsEazypay = item['accepts_eazypay'] == true;
             final bookable = item['bookable'] == true;
-            final dealTitle = (item['deal'] as Map<String, dynamic>?)?['title']?.toString() ?? '';
+            final dealObj = item['deal'] as Map<String, dynamic>?;
+            final dealTitle = dealObj?['title']?.toString() ?? '';
+            final bucketCode = dealObj?['bucket_code']?.toString().toLowerCase() ?? '';
+            final isPayEazyDeal = bucketCode == 'payeazy' || dealTitle.toLowerCase().contains('payeazy');
             var discountPct = 0.0;
             if (dealTitle.isNotEmpty) {
               final dm = RegExp(r'(?:Flat\s*)?(\d+)%\s*(?:Off|\+|:)').firstMatch(dealTitle) ??
                   RegExp(r'(\d+)%').firstMatch(dealTitle);
               if (dm != null) discountPct = double.tryParse(dm.group(1)!) ?? 0.0;
             }
+            final walkinPct = (acceptsEazypay && isPayEazyDeal) ? discountPct : 0.0;
+            final prebookPct = (bookable && !isPayEazyDeal) ? discountPct : 0.0;
 
             final nameLower = name.toLowerCase();
             final cuisinesLower = cuisines.toLowerCase();
@@ -391,7 +427,13 @@ class PlatformFeedFetchers {
             final restUrl = code.startsWith('http') ? code : 'https://www.eazydiner.com/$code';
             final restId = 'eazydiner_$resId';
             final ezPhotos = extractImageUrls(item['image']);
-            final isPureVeg = item['is_veg'] == true || cuisinesLower.contains('pure veg');
+            final ezHlRaw = ((item['highlight_text'] ?? item['highlights'] ?? '')).toString().toLowerCase();
+            final isPureVeg = item['is_veg'] == true ||
+                item['is_veg'] == 1 ||
+                item['pure_veg'] == true ||
+                cuisinesLower.contains('pure veg') ||
+                ezHlRaw.contains('pure veg');
+            final hasJain = cuisinesLower.contains('jain') || ezHlRaw.contains('jain');
 
             list.add(Restaurant(
               id: restId,
@@ -416,30 +458,31 @@ class PlatformFeedFetchers {
                 'Going Out',
                 if (item['is_prime'] == true) 'Prime',
                 if (isPureVeg) 'Pure Veg',
+                if (hasJain) 'Jain Options Available',
                 if (isPubOrBar) ...['Pub & Drinks', 'Nightlife'],
                 if (isCafe) 'Cafe',
-                if (acceptsEazypay && discountPct > 0) ...['Walk-in', '${discountPct.toInt()}% OFF Walk-in'],
-                if (bookable && discountPct > 0) ...['Pre-book', '${discountPct.toInt()}% OFF Pre-book'],
+                if (acceptsEazypay && walkinPct > 0) ...['Walk-in', '${walkinPct.toInt()}% OFF Walk-in'],
+                if (bookable && prebookPct > 0) ...['Pre-book', '${prebookPct.toInt()}% OFF Pre-book'],
                 if (discountPct >= 20) 'Best Offer',
               ],
               platformOffers: {
                 'eazydiner': PlatformDiningOffer(
                   platformKey: 'eazydiner',
                   platformName: 'EazyDiner',
-                  preBook: bookable
+                  preBook: bookable && prebookPct > 0
                       ? OfferDetail(
-                          percentage: discountPct,
+                          percentage: prebookPct,
                           convenienceFee: 0.0,
-                          description: discountPct > 0
-                              ? 'Flat ${discountPct.toInt()}% OFF Table Reservation'
-                              : 'Book table via EazyDiner',
+                          description: 'Flat ${prebookPct.toInt()}% OFF Table Reservation',
                         )
-                      : const OfferDetail(),
+                      : (bookable
+                          ? const OfferDetail(description: 'Book table via EazyDiner')
+                          : const OfferDetail()),
                   walkIn: OfferDetail(
-                    percentage: acceptsEazypay ? discountPct : 0.0,
+                    percentage: walkinPct,
                     convenienceFee: 15.0,
-                    description: acceptsEazypay && discountPct > 0
-                        ? 'Save ${discountPct.toInt()}% via PayEazy'
+                    description: acceptsEazypay && walkinPct > 0
+                        ? 'Save ${walkinPct.toInt()}% via PayEazy'
                         : (acceptsEazypay ? 'Pay bill via PayEazy' : 'Walk-in offers only'),
                   ),
                   payBillDeepLink: restUrl,
@@ -451,8 +494,8 @@ class PlatformFeedFetchers {
             toPersist.add((
               id: restId,
               links: [PlatformLink(Site.eazydiner, restUrl, resId)],
-              walkin: acceptsEazypay && discountPct > 0 ? discountPct : null,
-              booking: bookable && discountPct > 0 ? discountPct : null,
+              walkin: walkinPct > 0 ? walkinPct : null,
+              booking: prebookPct > 0 ? prebookPct : null,
             ));
           }
           return list;
@@ -546,9 +589,16 @@ class PlatformFeedFetchers {
                   .where((e) => e.isNotEmpty)
                   .toList() ??
               <String>[];
-          if (info['vegClassifier']?.toString() == 'VEG_CLASSIFIER_VEG' &&
-              !hlList.any((h) => h.toLowerCase().contains('pure veg'))) {
+          final vc = (info['vegClassifier'] ?? '').toString().toUpperCase();
+          final isSwiggyVeg = info['veg'] == true ||
+              vc == 'VEG' ||
+              vc == 'VEG_CLASSIFIER_VEG' ||
+              hlList.any((h) => h.toLowerCase().contains('pure veg'));
+          if (isSwiggyVeg && !hlList.any((h) => h.toLowerCase().contains('pure veg'))) {
             hlList.add('Pure Veg');
+          } else if ((vc == 'NON_VEG' || vc == 'VEG_CLASSIFIER_NON_VEG') &&
+              !hlList.any((h) => h.toLowerCase().contains('non-veg'))) {
+            hlList.add('Serves Non-Veg');
           }
 
           var costForTwo = 1000.0;
@@ -626,7 +676,7 @@ class PlatformFeedFetchers {
                       .firstMatch(dHtml)
                       ?.group(1) ??
                   detailRes.request?.url.toString();
-              if (canonical != null && canonical.contains('/dineout')) resolvedUrl = canonical;
+              resolvedUrl = PlatformDiscoveryService.sanitizeSwiggyUrl(canonical, cand.rid) ?? resolvedUrl;
 
               try {
                 final parsed = parseOffers(Site.swiggy, dHtml);
@@ -804,8 +854,8 @@ class PlatformFeedFetchers {
           final benefitOffer = double.tryParse('${md['benefit_offer']}');
           final offerStr = (md['offer'] ?? '').toString();
           final offerPct = double.tryParse(RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(offerStr)?.group(1) ?? '');
-          final discountPct = (payOffer != null && payOffer > 0) ? payOffer : (offerPct ?? 0.0);
-          final prebookPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : discountPct;
+          final discountPct = (payOffer != null && payOffer > 0) ? payOffer : 0.0;
+          final prebookPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : (offerPct ?? 0.0);
 
           final fullUrl = seoUrl.startsWith('http')
               ? seoUrl
@@ -990,15 +1040,24 @@ class PlatformFeedFetchers {
 
                   var discountPct = 0.0;
                   var prebookPct = 0.0;
+                  final hasSlot = item['slotBooking'] != null;
                   for (final tag in item['tags'] as List? ?? []) {
-                    final om = RegExp(r'(\d+)%').firstMatch((tag['label'] ?? '').toString());
+                    final lbl = (tag['label'] ?? '').toString();
+                    final lowLbl = lbl.toLowerCase();
+                    if (lowLbl.contains('cashback') || lowLbl.contains('bank') || lowLbl.contains('card')) continue;
+                    final om = RegExp(r'(\d+)%').firstMatch(lbl);
                     if (om != null) {
                       final val = double.tryParse(om.group(1)!) ?? 0.0;
-                      if (val > prebookPct) prebookPct = val;
-                      if (val > discountPct) discountPct = val;
+                      if (lowLbl.contains('walk-in') || lowLbl.contains('walkin') || lowLbl.contains('no booking') || lowLbl.contains('pay bill')) {
+                        if (val > discountPct) discountPct = val;
+                      } else if (lowLbl.contains('pre-book') || lowLbl.contains('prebook') || lowLbl.contains('book') || lowLbl.contains('slot') || hasSlot) {
+                        if (val > prebookPct) prebookPct = val;
+                      } else {
+                        if (val > discountPct) discountPct = val;
+                      }
                     }
                   }
-                  if (item['slotBooking'] == null) prebookPct = 0.0;
+                  if (!hasSlot) prebookPct = 0.0;
 
                   final restId = 'district_$rid';
                   final gridPhotos = extractImageUrls([item['media'], item['image'], item['thumbnail']]);
@@ -1151,7 +1210,11 @@ class PlatformFeedFetchers {
           final name = parts.first.trim();
           final areaText = parts.length > 1 ? parts.sublist(1).join(', ').trim() : '';
           final chainName = (md['chain_name'] ?? '').toString().trim();
-          if (name.isEmpty || (!nameMatches(name) && (chainName.isEmpty || !nameMatches(chainName)))) continue;
+          if (name.isEmpty) continue;
+          final matchedByName = nameMatches(name) || (chainName.isNotEmpty && nameMatches(chainName));
+          // Keep District dish/menu search results even when restaurant name doesn't contain query
+          final isDiningTab = (md['tab_id'] ?? 'dining').toString() == 'dining';
+          if (!matchedByName && !isDiningTab) continue;
 
           final rLat = double.tryParse('${md['lat']}');
           final rLng = double.tryParse('${md['lon']}');
@@ -1178,8 +1241,8 @@ class PlatformFeedFetchers {
           final benefitOffer = double.tryParse('${md['benefit_offer']}');
           final offerStr = (md['offer'] ?? '').toString();
           final regPct = double.tryParse(RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(offerStr)?.group(1) ?? '');
-          final wPct = (payOffer != null && payOffer > 0) ? payOffer : (regPct ?? 0.0);
-          final bPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : wPct;
+          final wPct = (payOffer != null && payOffer > 0) ? payOffer : 0.0;
+          final bPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : (regPct ?? 0.0);
           final distKm = hasCoords ? LocationResolver.calcDistanceKm(userLat, userLng, rLat!, rLng!) : 0.0;
 
           final cardId = 'district_$rid';
@@ -1219,9 +1282,12 @@ class PlatformFeedFetchers {
             galleryImages: distPhotos,
             isOpenNow: openInfo.isOpenNow,
             tags: [
-              'Walk-in',
-              'Pre-book',
+              if (wPct > 0) 'Walk-in',
+              if (bPct > 0) 'Pre-book',
               'District',
+              if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
+              if (cuisines.toLowerCase().contains('pure veg')) 'Pure Veg',
+              if (cuisines.toLowerCase().contains('jain')) 'Jain Options Available',
               if (openInfo.isOpenNow == true) openInfo.statusTag ?? 'Open Now',
               if (openInfo.isOpenNow == false && openInfo.statusTag != null) openInfo.statusTag!,
             ],
@@ -1271,22 +1337,26 @@ class PlatformFeedFetchers {
 
         final rawItems = <Map<String, dynamic>>[];
         String? matchingChainCode;
+        String? matchingCuisineCode;
 
         for (final it in items) {
           if (it is! Map<String, dynamic>) continue;
           final type = (it['type'] ?? '').toString();
           final itemName = (it['name'] ?? '').toString().trim();
           final code = (it['code'] ?? '').toString().replaceFirst(RegExp(r'^/+'), '').trim();
-          if (type == 'restaurant' && code.isNotEmpty && nameMatches(itemName)) {
+          if (type == 'restaurant' && code.isNotEmpty) {
             rawItems.add(it);
           } else if (type == 'chain' && code.isNotEmpty && nameMatches(itemName)) {
             matchingChainCode ??= code;
+          } else if (type == 'cuisine' && code.isNotEmpty && nameMatches(itemName)) {
+            matchingCuisineCode ??= code;
           }
         }
 
-        if (matchingChainCode != null) {
+        final targetListingCode = matchingChainCode ?? matchingCuisineCode;
+        if (targetListingCode != null) {
           try {
-            final chainUri = Uri.parse('https://www.eazydiner.com/${loc.eazyCitySlug}/restaurants/$matchingChainCode');
+            final chainUri = Uri.parse('https://www.eazydiner.com/${loc.eazyCitySlug}/restaurants/$targetListingCode');
             final chainRes = await AppHttpClient.instance.get(chainUri, headers: {
               'User-Agent':
                   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -1332,12 +1402,23 @@ class PlatformFeedFetchers {
           seen.add(resId);
           final fullUrl = code.startsWith('http') ? code : 'https://www.eazydiner.com/$code';
           final dealStr = (it['deal_offer'] ?? '').toString();
+          final isPayEazy = dealStr.toLowerCase().contains('payeazy') ||
+              (it['deal']?['bucket_code']?.toString().toLowerCase() == 'payeazy');
           final dealPct = double.tryParse(RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(dealStr)?.group(1) ?? '') ?? 0.0;
+          final ezWalkinPct = isPayEazy ? dealPct : 0.0;
+          final ezBookingPct = !isPayEazy ? dealPct : 0.0;
           final distKm = hasCoords ? LocationResolver.calcDistanceKm(userLat, userLng, rLat!, rLng!) : 0.0;
 
           final cardId = 'eazydiner_$resId';
           await offerService.saveLinks(cardId, [PlatformLink(Site.eazydiner, fullUrl, resId)]);
-          if (dealPct > 0) await offerService.saveCustomPlatformOffers(cardId, Site.eazydiner, walkin: dealPct);
+          if (ezWalkinPct > 0 || ezBookingPct > 0) {
+            await offerService.saveCustomPlatformOffers(
+              cardId,
+              Site.eazydiner,
+              walkin: ezWalkinPct > 0 ? ezWalkinPct : null,
+              booking: ezBookingPct > 0 ? ezBookingPct : null,
+            );
+          }
 
           var cost = 1500.0;
           final costM = RegExp(r'(\d+)').firstMatch((it['cost_for_two'] ?? '').toString());
@@ -1345,6 +1426,7 @@ class PlatformFeedFetchers {
           final cuisines = (it['cuisines'] ?? 'Multi-Cuisine').toString().trim();
           final rating = (it['user_reviews']?['avg_rating'] as num?)?.toDouble() ?? (it['rating'] as num?)?.toDouble() ?? 4.3;
           final ezPhotos = extractImageUrls(it['image']);
+          final matchedByName = nameMatches(name);
 
           out.add(Restaurant(
             id: cardId,
@@ -1363,7 +1445,15 @@ class PlatformFeedFetchers {
             isTrending: dealPct >= 15 || it['is_prime'] == true,
             imageUrl: ezPhotos.isNotEmpty ? ezPhotos.first : null,
             galleryImages: ezPhotos,
-            tags: ['Walk-in', 'Pre-book', 'EazyDiner', if (it['is_prime'] == true) 'Prime'],
+            tags: [
+              if (ezWalkinPct > 0) 'Walk-in',
+              if (ezBookingPct > 0) 'Pre-book',
+              'EazyDiner',
+              if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
+              if (it['is_prime'] == true) 'Prime',
+              if (it['is_veg'] == true || cuisines.toLowerCase().contains('pure veg')) 'Pure Veg',
+              if (cuisines.toLowerCase().contains('jain')) 'Jain Options Available',
+            ],
             platformOffers: {
               'eazydiner': PlatformDiningOffer(
                 platformKey: 'eazydiner',
@@ -1371,10 +1461,13 @@ class PlatformFeedFetchers {
                 payBillDeepLink: fullUrl,
                 payBillWebUrl: fullUrl,
                 walkIn: OfferDetail(
-                  description: dealPct > 0 ? 'Save ${dealPct.round()}% via PayEazy' : 'View Live EazyDiner Offer',
-                  percentage: dealPct,
+                  description: ezWalkinPct > 0 ? 'Save ${ezWalkinPct.round()}% via PayEazy' : 'Pay Bill on PayEazy',
+                  percentage: ezWalkinPct,
                 ),
-                preBook: const OfferDetail(description: 'EazyDiner Table Deal', percentage: 0.0),
+                preBook: OfferDetail(
+                  description: ezBookingPct > 0 ? 'Pre-book ${ezBookingPct.round()}% Off' : 'EazyDiner Table Deal',
+                  percentage: ezBookingPct,
+                ),
               ),
             },
           ));
@@ -1410,12 +1503,33 @@ class PlatformFeedFetchers {
           for (final s in b['data'] as List? ?? const []) {
             if (s is! Map<String, dynamic>) continue;
             final name = (s['merchant_name'] ?? s['name'] ?? '').toString().trim();
-            if (name.isEmpty || !nameMatches(name)) continue;
+            if (name.isEmpty) continue;
 
             final subcats = (s['primary_subcategory'] as List?)?.map((e) => e.toString().toLowerCase()).toList() ?? const [];
-            if (subcats.any((sc) => sc == 'delivery only' || sc.contains('jewellery') || sc.contains('footwear') || sc.contains('apparel'))) {
+            if (subcats.any((sc) =>
+                sc == 'delivery only' ||
+                sc.contains('jewellery') ||
+                sc.contains('footwear') ||
+                sc.contains('apparel') ||
+                sc.contains('salon') ||
+                sc.contains('electronics') ||
+                sc.contains('pharmacy') ||
+                sc.contains('grocery'))) {
               continue;
             }
+            final matchedByName = nameMatches(name);
+            final isFoodVenue = subcats.any((sc) =>
+                sc.contains('dining') ||
+                sc.contains('restaurant') ||
+                sc.contains('cafe') ||
+                sc.contains('qsr') ||
+                sc.contains('fast food') ||
+                sc.contains('bakery') ||
+                sc.contains('sweet') ||
+                sc.contains('nightlife') ||
+                sc.contains('bar') ||
+                sc.contains('dessert'));
+            if (!matchedByName && !isFoodVenue) continue;
 
             final deep = (s['deeplink'] ?? '').toString();
             var mId = (RegExp(r'merchantId=(\d+)').firstMatch(deep) ?? RegExp(r'userId=(\d+)').firstMatch(deep))?.group(1);
@@ -1445,11 +1559,18 @@ class PlatformFeedFetchers {
             seen.add(mId);
             final distKm = hasCoords ? LocationResolver.calcDistanceKm(userLat, userLng, rLat!, rLng!) : 0.0;
             final mpPct = (s['magicpay_percent'] as num?)?.toDouble() ?? 0.0;
+            final sType = (s['type'] ?? '').toString().toLowerCase();
+            final sUrl = (s['url'] ?? '').toString().toLowerCase();
+            final isVoucherSearch = sType == 'voucher' ||
+                sUrl.contains('/vouchers/') ||
+                (s['voucher_savings']?.toString().trim().isNotEmpty ?? false);
             final profileUrl = _extractMagicpinWebUrl(s, mId);
             final cardId = 'magicpin_$mId';
 
             await offerService.saveLinks(cardId, [PlatformLink(Site.magicpin, profileUrl, mId)]);
-            if (mpPct > 0) await offerService.saveCustomPlatformOffers(cardId, Site.magicpin, walkin: mpPct);
+            if (!isVoucherSearch && mpPct > 0) {
+              await offerService.saveCustomPlatformOffers(cardId, Site.magicpin, walkin: mpPct);
+            }
 
             final mpPhotos = extractImageUrls([
               s['covers'],
@@ -1459,6 +1580,14 @@ class PlatformFeedFetchers {
               mObj?['logo'],
             ]);
             final mpPhone = (s['merchant_mobile_number'] ?? mObj?['mobile_number'] ?? '').toString().trim();
+            final mpCampaignTags = (mObj?['campaign_tag'] as List?)
+                    ?.map((e) => e.toString().toLowerCase())
+                    .toList() ??
+                const [];
+            final isPureVeg = s['is_veg'] == true ||
+                mpCampaignTags.any((t) => t == 'pure_veg' || t == 'pure veg') ||
+                subcats.any((sc) => sc.contains('pure veg'));
+            final hasJain = mpCampaignTags.any((t) => t.contains('jain'));
 
             out.add(Restaurant(
               id: cardId,
@@ -1478,7 +1607,14 @@ class PlatformFeedFetchers {
               imageUrl: mpPhotos.isNotEmpty ? mpPhotos.first : null,
               galleryImages: mpPhotos,
               phone: mpPhone.isNotEmpty ? mpPhone : null,
-              tags: ['Walk-in', 'Magicpin'],
+              tags: [
+                if (!isVoucherSearch && mpPct > 0) 'Walk-in',
+                if (isVoucherSearch && mpPct > 0) 'Voucher Deals',
+                'Magicpin',
+                if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
+                if (isPureVeg) 'Pure Veg',
+                if (hasJain) 'Jain Options Available',
+              ],
               platformOffers: {
                 'magicpin': PlatformDiningOffer(
                   platformKey: 'magicpin',
@@ -1486,7 +1622,10 @@ class PlatformFeedFetchers {
                   payBillDeepLink: 'magicpin://profilemerchant?userId=$mId',
                   payBillWebUrl: profileUrl,
                   walkIn: OfferDetail(
-                    description: mpPct > 0 ? 'Save ${mpPct.round()}% via Magicpay' : 'Pay Bill on Magicpin',
+                    isVoucher: isVoucherSearch,
+                    description: isVoucherSearch
+                        ? (mpPct > 0 ? 'Up to ${mpPct.round()}% on Prepaid Vouchers' : 'Prepaid Vouchers on Magicpin')
+                        : (mpPct > 0 ? 'Save ${mpPct.round()}% via Magicpay' : 'Pay Bill on Magicpin'),
                     percentage: mpPct,
                   ),
                   preBook: const OfferDetail(description: 'Not Available', percentage: 0.0),
@@ -1502,7 +1641,17 @@ class PlatformFeedFetchers {
     Future<List<Restaurant>> searchSwiggyAtAnchors(List<({double lat, double lng})> anchors) async {
       final out = <Restaurant>[];
       final seenIds = <String>{};
-      final candList = <({String id, String name, String area, String city, String cuisines, double cost, double rating})>[];
+      final candList = <({
+        String id,
+        String name,
+        String area,
+        String city,
+        String cuisines,
+        double cost,
+        double rating,
+        bool matchedByName,
+        List<String> extraTags,
+      })>[];
 
       try {
         await Future.wait(anchors.map((anc) async {
@@ -1529,7 +1678,8 @@ class PlatformFeedFetchers {
                   if (info == null || info['id'] == null) continue;
                   final rid = info['id'].toString();
                   final rname = (info['name'] ?? '').toString().trim();
-                  if (seenIds.contains(rid) || !nameMatches(rname)) continue;
+                  if (rname.isEmpty || seenIds.contains(rid)) continue;
+                  final matchedByName = nameMatches(rname);
 
                   final areaName = (info['areaName'] ?? info['locality'] ?? '').toString().trim();
                   final citySlug = (info['slugs']?['city'] ?? loc.cityName).toString();
@@ -1546,6 +1696,11 @@ class PlatformFeedFetchers {
                   final cm = RegExp(r'(\d+)').firstMatch((info['costForTwoMessage'] ?? '').toString());
                   if (cm != null) cost = double.tryParse(cm.group(1)!) ?? 1200.0;
 
+                  final vc = (info['vegClassifier'] ?? '').toString().toUpperCase();
+                  final isPureVeg = info['veg'] == true || vc == 'VEG' || vc == 'VEG_CLASSIFIER_VEG';
+                  final isNonVeg = vc == 'NON_VEG' || vc == 'VEG_CLASSIFIER_NON_VEG';
+                  final hl = (info['highlights'] as List?)?.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList() ?? const <String>[];
+
                   candList.add((
                     id: rid,
                     name: rname,
@@ -1554,6 +1709,12 @@ class PlatformFeedFetchers {
                     cuisines: ((info['cuisines'] as List?) ?? const []).join(', '),
                     cost: cost,
                     rating: (info['avgRating'] as num?)?.toDouble() ?? 4.3,
+                    matchedByName: matchedByName,
+                    extraTags: [
+                      if (isPureVeg) 'Pure Veg',
+                      if (isNonVeg) 'Serves Non-Veg',
+                      ...hl,
+                    ],
                   ));
                 }
               }
@@ -1580,7 +1741,7 @@ class PlatformFeedFetchers {
                     ?.group(1) ??
                 pRes.request?.url.toString() ??
                 pageUrl;
-            final finalUrl = canonical.contains('/dineout') ? canonical : pageUrl;
+            final finalUrl = PlatformDiscoveryService.sanitizeSwiggyUrl(canonical, cand.id) ?? pageUrl;
 
             final hasCoords = LocationResolver.isValidCoord(parsedOffers.lat, parsedOffers.lng);
             if (hasCoords && LocationResolver.calcDistanceKm(searchLat, searchLng, parsedOffers.lat!, parsedOffers.lng!) > 35.0) {
@@ -1645,7 +1806,12 @@ class PlatformFeedFetchers {
               isTrending: walkinPct >= 15 || bookingPct >= 15,
               imageUrl: swPhotos.isNotEmpty ? swPhotos.first : null,
               galleryImages: swPhotos,
-              tags: ['Walk-in', 'Pre-book', 'Swiggy Dineout'],
+              tags: [
+                if (walkinPct > 0) 'Walk-in',
+                if (bookingPct > 0) 'Pre-book',
+                'Swiggy Dineout',
+                ...cand.extraTags,
+              ],
               platformOffers: {
                 'swiggy': PlatformDiningOffer(
                   platformKey: 'swiggy',
@@ -1698,6 +1864,183 @@ class PlatformFeedFetchers {
         districtRestaurants: districtList,
         distanceRefLat: userLat,
         distanceRefLng: userLng,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Fetches explicitly Pure-Veg restaurants across platforms around `(lat, lng)`
+  /// when the user activates "Veg Mode -> Pure Veg restaurants only".
+  static Future<List<Restaurant>> searchPureVegNearby({
+    required double lat,
+    required double lng,
+  }) async {
+    final offerService = OfferService();
+    final loc = await LocationResolver.resolveCityLocations(lat, lng);
+
+    Future<List<Restaurant>> districtVeg() async {
+      final out = <Restaurant>[];
+      final items = await OfferService.searchDistrictDining(
+        keyword: 'pure veg',
+        lat: lat,
+        lng: lng,
+      );
+      for (final it in items) {
+        final md = it['metadata'] as Map<String, dynamic>?;
+        if (md == null || md['status']?.toString() != 'ACTIVE') continue;
+        final seoUrl = (md['seo_url'] ?? '').toString().trim();
+        final rid = it['id']?.toString() ?? '';
+        if (seoUrl.isEmpty || rid.isEmpty) continue;
+        final displayTitle = (it['display_title'] ?? '').toString().trim();
+        final parts = displayTitle.split('|');
+        final name = parts.first.trim();
+        if (name.isEmpty) continue;
+        final rLat = double.tryParse('${md['lat']}');
+        final rLng = double.tryParse('${md['lon']}');
+        final hasCoords = LocationResolver.isValidCoord(rLat, rLng);
+        final distKm = hasCoords ? LocationResolver.calcDistanceKm(lat, lng, rLat!, rLng!) : 0.0;
+        if (hasCoords && distKm > 20.0) continue;
+
+        final areaText = parts.length > 1 ? parts.sublist(1).join(', ').trim() : loc.cityName;
+        final fullUrl = seoUrl.startsWith('http')
+            ? seoUrl
+            : 'https://www.district.in/dining${seoUrl.startsWith('/') ? seoUrl : '/$seoUrl'}';
+        final payOffer = double.tryParse('${md['pay_offer']}') ?? 0.0;
+        final benefitOffer = double.tryParse('${md['benefit_offer']}') ?? payOffer;
+        final cuisines = (md['chain_subtitle'] ?? 'Pure Veg').toString().trim();
+        final distPhotos = extractImageUrls([md['image_url'], md['image'], it['image_url']]);
+        final cardId = 'district_$rid';
+        await offerService.saveLinks(cardId, [PlatformLink(Site.district, fullUrl, rid)]);
+        out.add(Restaurant(
+          id: cardId,
+          name: name,
+          cuisine: cuisines.isNotEmpty ? cuisines : 'Pure Veg',
+          area: areaText,
+          city: loc.cityName,
+          distanceKm: distKm,
+          lat: hasCoords ? rLat : null,
+          lng: hasCoords ? rLng : null,
+          hasVerifiedCoords: hasCoords,
+          rating: double.tryParse('${md['rating']}') ?? 4.2,
+          reviewsCount: 150,
+          priceForTwo: double.tryParse('${md['cft']}') ?? 600.0,
+          iconEmoji: '🥗',
+          imageUrl: distPhotos.isNotEmpty ? distPhotos.first : null,
+          galleryImages: distPhotos,
+          tags: ['Going Out', 'Pure Veg', 'District'],
+          platformOffers: {
+            'district': PlatformDiningOffer(
+              platformKey: 'district',
+              platformName: 'District',
+              payBillDeepLink: 'edition://r/$rid',
+              payBillWebUrl: fullUrl,
+              walkIn: OfferDetail(percentage: payOffer, description: payOffer > 0 ? 'Save ${payOffer.round()}% via District Pay' : 'Pay Bill on District'),
+              preBook: OfferDetail(percentage: benefitOffer, description: benefitOffer > 0 ? 'Pre-book ${benefitOffer.round()}% Off' : 'Book Table'),
+            ),
+          },
+        ));
+      }
+      return out;
+    }
+
+    Future<List<Restaurant>> magicpinVeg() async {
+      final out = <Restaurant>[];
+      try {
+        final uri = Uri.https('webapi.magicpin.in', '/search/app/universal/search/v6', {
+          'search_tab': 'STORES',
+          'latitude': lat.toString(),
+          'longitude': lng.toString(),
+          'query': 'pure veg',
+          'country': 'in',
+          'rows': '15',
+          'collapse': 'false',
+        });
+        final res = await AppHttpClient.instance.get(uri, headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+          'Accept': 'application/json',
+        }).timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) return out;
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        for (final b in decoded['results'] as List? ?? const []) {
+          if (b is! Map<String, dynamic> || b['type'] != 'STORES') continue;
+          for (final s in b['data'] as List? ?? const []) {
+            if (s is! Map<String, dynamic>) continue;
+            final name = (s['merchant_name'] ?? '').toString().trim();
+            final mObj = s['merchant'] as Map<String, dynamic>?;
+            final cTags = (mObj?['campaign_tag'] as List?)?.map((e) => e.toString().toLowerCase()).toList() ?? const [];
+            if (name.isEmpty) continue;
+            final taggedVeg = s['is_veg'] == true ||
+                cTags.any((t) => t == 'pure_veg' || t == 'pure veg') ||
+                name.toLowerCase().contains('veg');
+            if (!taggedVeg) continue;
+            final deep = (s['deeplink'] ?? '').toString();
+            final mId = (RegExp(r'merchantId=(\d+)').firstMatch(deep)?.group(1)) ?? mObj?['user_id']?.toString();
+            if (mId == null || mId.isEmpty) continue;
+            final rLat = double.tryParse('${mObj?['lat'] ?? ''}');
+            final rLng = double.tryParse('${mObj?['lon'] ?? ''}');
+            final hasCoords = LocationResolver.isValidCoord(rLat, rLng);
+            final distKm = hasCoords ? LocationResolver.calcDistanceKm(lat, lng, rLat!, rLng!) : 0.0;
+            if (hasCoords && distKm > 20.0) continue;
+            final mpPct = (s['magicpay_percent'] as num?)?.toDouble() ?? 0.0;
+            final sType = (s['type'] ?? '').toString().toLowerCase();
+            final sUrl = (s['url'] ?? '').toString().toLowerCase();
+            final isVoucherVeg = sType == 'voucher' ||
+                sUrl.contains('/vouchers/') ||
+                (s['voucher_savings']?.toString().trim().isNotEmpty ?? false);
+            final profileUrl = _extractMagicpinWebUrl(s, mId);
+            final photos = extractImageUrls([s['covers'], s['cover_image_url'], mObj?['cover_image_url']]);
+            final cardId = 'magicpin_$mId';
+            await offerService.saveLinks(cardId, [PlatformLink(Site.magicpin, profileUrl, mId)]);
+            out.add(Restaurant(
+              id: cardId,
+              name: name,
+              cuisine: 'Pure Veg Dining',
+              area: (mObj?['address'] ?? loc.cityName).toString(),
+              city: loc.cityName,
+              distanceKm: distKm,
+              lat: hasCoords ? rLat : null,
+              lng: hasCoords ? rLng : null,
+              hasVerifiedCoords: hasCoords,
+              rating: (s['rating'] as num?)?.toDouble() ?? 4.2,
+              reviewsCount: 120,
+              priceForTwo: 600.0,
+              iconEmoji: '🥗',
+              imageUrl: photos.isNotEmpty ? photos.first : null,
+              galleryImages: photos,
+              tags: ['Going Out', 'Pure Veg', 'Magicpin'],
+              platformOffers: {
+                'magicpin': PlatformDiningOffer(
+                  platformKey: 'magicpin',
+                  platformName: 'Magicpin',
+                  payBillDeepLink: 'magicpin://profilemerchant?userId=$mId',
+                  payBillWebUrl: profileUrl,
+                  walkIn: OfferDetail(
+                    percentage: mpPct,
+                    isVoucher: isVoucherVeg,
+                    description: isVoucherVeg
+                        ? (mpPct > 0 ? 'Up to ${mpPct.round()}% on Prepaid Vouchers' : 'Prepaid Vouchers on Magicpin')
+                        : (mpPct > 0 ? 'Save ${mpPct.round()}% via Magicpay' : 'Pay Bill on Magicpin'),
+                  ),
+                  preBook: const OfferDetail(),
+                ),
+              },
+            ));
+          }
+        }
+      } catch (_) {}
+      return out;
+    }
+
+    try {
+      final both = await Future.wait([districtVeg(), magicpinVeg()]);
+      return await mergeAndPersist(
+        magicpinRestaurants: both[1],
+        eazyRestaurants: const [],
+        swiggyRestaurants: const [],
+        districtRestaurants: both[0],
+        distanceRefLat: lat,
+        distanceRefLng: lng,
       );
     } catch (_) {
       return const [];

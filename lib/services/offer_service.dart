@@ -17,7 +17,7 @@ class OfferService {
   static const _linksKey = 'platform_links_v4';
   static const _settingsKey = 'user_settings_v1';
   static const _walletKey = 'wallet_v1';
-  static const _customOffersKey = 'custom_restaurant_offers_v1';
+  static const _customOffersKey = 'custom_restaurant_offers_v2';
 
   static double haversineKm(double lat1, double lng1, double lat2, double lng2) =>
       PlatformDiscoveryService.haversineKm(lat1, lng1, lat2, lng2);
@@ -36,19 +36,31 @@ class OfferService {
 
   Future<Settings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedCards = await AccountStorageService.loadUserBankCards();
+    final savedWallets = await AccountStorageService.loadUserWallets();
+    final cardKeywords = savedCards.map((c) => c.toLowerCase()).toList();
+    final walletKeywords = savedWallets.map((w) => w.toLowerCase()).toList();
+    final defaultMode = cardKeywords.isNotEmpty
+        ? PaymentMethodMode.cards
+        : PaymentMethodMode.upi;
+
     final raw = prefs.getString(_settingsKey);
     if (raw != null) {
       try {
-        return Settings.fromJson(jsonDecode(raw) as Map);
+        final s = Settings.fromJson(jsonDecode(raw) as Map);
+        s.cards = cardKeywords;
+        s.wallets = walletKeywords;
+        if (s.paymentMode == PaymentMethodMode.cards && s.cards.isEmpty) {
+          s.paymentMode = PaymentMethodMode.upi;
+        }
+        return s;
       } catch (_) {}
     }
-    // Derive initial card keywords honestly from explicitly added bank cards (fallback to UPI only)
-    final savedCards = await AccountStorageService.loadUserBankCards();
-    final derivedCards = <String>[
-      ...savedCards.map((c) => c.toLowerCase()),
-      'upi',
-    ];
-    return Settings(cards: derivedCards);
+    return Settings(
+      cards: cardKeywords,
+      wallets: walletKeywords,
+      paymentMode: defaultMode,
+    );
   }
 
   Future<void> saveSettings(Settings s) async {
@@ -125,8 +137,6 @@ class OfferService {
     }
     if (booking != null) {
       current['${site.name}_booking'] = booking;
-    } else {
-      current.remove('${site.name}_booking');
     }
     await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
   }
@@ -265,13 +275,14 @@ class OfferService {
   Future<Map<Site, ({PageOffers? page, String? error})>> fetchOffers(
     String restaurantId, {
     bool forceRefresh = false,
+    DateTime? targetDate,
   }) async {
     final links = await loadLinks(restaurantId);
     final results = <Site, ({PageOffers? page, String? error})>{};
 
     await Future.wait(links.map((link) async {
       try {
-        final page = await _repo.load(link, force: forceRefresh);
+        final page = await _repo.load(link, force: forceRefresh, now: targetDate);
         results[link.site] = (page: page, error: null);
       } on FetchError catch (e) {
         results[link.site] = (page: null, error: e.msg);
@@ -307,6 +318,7 @@ class OfferService {
     required double bill,
     double notEligible = 0.0,
     int splitCount = 1,
+    int guests = 1,
     required Mode mode,
     bool forceRefresh = false,
     String? restaurantName,
@@ -315,17 +327,27 @@ class OfferService {
     String? locationHint,
     bool hasExactBranchCoords = false,
     List<String>? overrideCards,
+    PaymentMethodMode? paymentMode,
+    BookingSlot bookingSlot = BookingSlot.all,
+    DateTime? targetDate,
   }) async {
+    final effectiveDate = targetDate ?? DateTime.now();
     final baseSettings = await loadSettings();
-    final settings = overrideCards != null
+    final resolvedMode = paymentMode ?? baseSettings.paymentMode;
+    final settings = (overrideCards != null || paymentMode != null)
         ? Settings(
             hasSwiggyOne: baseSettings.hasSwiggyOne,
             hasEazyDinerPrime: baseSettings.hasEazyDinerPrime,
-            cards: overrideCards,
+            hasMagicPro: baseSettings.hasMagicPro,
+            cards: overrideCards ?? baseSettings.cards,
+            wallets: baseSettings.wallets,
+            paymentMode: resolvedMode,
             redeemPct: baseSettings.redeemPct,
             customFees: baseSettings.customFees,
           )
         : baseSettings;
+    final accounts = await AccountStorageService.loadAccounts();
+    final isMagicpinConnected = accounts['magicpin']?.isLoggedIn ?? false;
     final wallet = await loadWallet();
     var links = await loadLinks(restaurantId);
 
@@ -377,11 +399,10 @@ class OfferService {
           if (res != null) {
             districtDiscovered = res;
             discoveredLinks[Site.district] = res.link;
-            final walkinPct = res.walkinPercent ?? (res.parsedPercent != null && res.parsedPercent! > 0 ? res.parsedPercent : null);
             await saveCustomPlatformOffers(
               restaurantId,
               Site.district,
-              walkin: walkinPct,
+              walkin: res.walkinPercent,
               booking: res.bookingPercent,
             );
           }
@@ -401,11 +422,10 @@ class OfferService {
           if (res != null) {
             swiggyDiscovered = res;
             discoveredLinks[Site.swiggy] = res.link;
-            final walkinPct = res.walkinPercent ?? (res.parsedPercent != null && res.parsedPercent! > 0 ? res.parsedPercent : null);
             await saveCustomPlatformOffers(
               restaurantId,
               Site.swiggy,
-              walkin: walkinPct,
+              walkin: res.walkinPercent,
               booking: res.bookingPercent,
             );
           }
@@ -425,11 +445,10 @@ class OfferService {
           if (res != null) {
             eazyDiscovered = res;
             discoveredLinks[Site.eazydiner] = res.link;
-            final walkinPct = res.walkinPercent ?? (res.parsedPercent != null && res.parsedPercent! > 0 ? res.parsedPercent : null);
             await saveCustomPlatformOffers(
               restaurantId,
               Site.eazydiner,
-              walkin: walkinPct,
+              walkin: res.walkinPercent,
               booking: res.bookingPercent,
             );
           }
@@ -449,11 +468,10 @@ class OfferService {
           if (res != null) {
             magicpinDiscovered = res;
             discoveredLinks[Site.magicpin] = res.link;
-            final walkinPct = res.walkinPercent ?? (res.parsedPercent != null && res.parsedPercent! > 0 ? res.parsedPercent : null);
             await saveCustomPlatformOffers(
               restaurantId,
               Site.magicpin,
-              walkin: walkinPct,
+              walkin: res.walkinPercent,
               booking: res.bookingPercent,
             );
           }
@@ -476,7 +494,7 @@ class OfferService {
     final results = <QuoteResult>[];
 
     final offerMap = links.isNotEmpty
-        ? await fetchOffers(restaurantId, forceRefresh: forceRefresh)
+        ? await fetchOffers(restaurantId, forceRefresh: forceRefresh, targetDate: effectiveDate)
         : <Site, ({PageOffers? page, String? error})>{};
 
     bool linksPurged = false;
@@ -484,16 +502,25 @@ class OfferService {
     for (final site in Site.values) {
       final fetched = offerMap[site];
       if (fetched != null && fetched.page != null) {
-        results.add(quoteFor(
+        final qr = quoteFor(
           page: fetched.page!,
           mode: mode,
           bill: bill,
           notEligible: notEligible,
           splitCount: splitCount,
+          guests: guests,
           settings: settings,
           wallet: wallet,
+          now: effectiveDate,
+          bookingSlot: bookingSlot,
           isEstimated: false,
-        ));
+          capMagicPayByBalance: isMagicpinConnected,
+        );
+        if (qr.quote == null && !qr.why.toLowerCase().contains(site.label.toLowerCase())) {
+          results.add(QuoteResult(null, '${site.label}: ${qr.why}'));
+        } else {
+          results.add(qr);
+        }
       } else {
         final err = (fetched?.error ?? '').toLowerCase();
         final isDeadLink = err.contains('404') ||
@@ -509,33 +536,46 @@ class OfferService {
         }
 
         final link = links.cast<PlatformLink?>().firstWhere((l) => l?.site == site, orElse: () => null);
-        double? discoveredPercent = customDiscounts[site.name];
+        double? discoveredWalkin;
+        double? discoveredBooking;
         String? discoveredTitle;
         if (site == Site.district && districtDiscovered != null) {
-          discoveredPercent ??= districtDiscovered!.parsedPercent;
+          discoveredWalkin = districtDiscovered!.walkinPercent;
+          discoveredBooking = districtDiscovered!.bookingPercent;
           discoveredTitle ??= districtDiscovered!.offerText;
         } else if (site == Site.swiggy && swiggyDiscovered != null) {
-          discoveredPercent ??= swiggyDiscovered!.walkinPercent ?? swiggyDiscovered!.parsedPercent;
+          discoveredWalkin = swiggyDiscovered!.walkinPercent;
+          discoveredBooking = swiggyDiscovered!.bookingPercent;
           discoveredTitle ??= swiggyDiscovered!.offerText;
         } else if (site == Site.eazydiner && eazyDiscovered != null) {
-          discoveredPercent ??= eazyDiscovered!.walkinPercent ?? eazyDiscovered!.parsedPercent;
+          discoveredWalkin = eazyDiscovered!.walkinPercent;
+          discoveredBooking = eazyDiscovered!.bookingPercent;
           discoveredTitle ??= eazyDiscovered!.offerText;
         } else if (site == Site.magicpin && magicpinDiscovered != null) {
-          discoveredPercent ??= magicpinDiscovered!.walkinPercent ?? magicpinDiscovered!.parsedPercent;
+          discoveredWalkin = magicpinDiscovered!.walkinPercent;
+          discoveredBooking = magicpinDiscovered!.bookingPercent;
           discoveredTitle ??= magicpinDiscovered!.offerText;
         }
 
-        final customWalkin = customDiscounts['${site.name}_walkin'] ?? customDiscounts[site.name];
-        final customBooking = customDiscounts['${site.name}_booking'] ??
-            (site == Site.magicpin ? null : (mode == Mode.booking ? customDiscounts[site.name] : null));
+        final hasExplicitWalkin = customDiscounts.containsKey('${site.name}_walkin');
+        final hasExplicitBooking = customDiscounts.containsKey('${site.name}_booking');
+        final customWalkin = hasExplicitWalkin
+            ? customDiscounts['${site.name}_walkin']
+            : (discoveredWalkin ?? customDiscounts[site.name]);
+        final customBooking = hasExplicitBooking
+            ? customDiscounts['${site.name}_booking']
+            : discoveredBooking;
 
-        if (link != null || customDiscounts.containsKey(site.name) || customDiscounts.containsKey('${site.name}_walkin')) {
+        if (link != null ||
+            hasExplicitWalkin ||
+            hasExplicitBooking ||
+            customDiscounts.containsKey(site.name)) {
           final stdPage = standardOffersForSite(
             site,
             name: restaurantName ?? 'Restaurant',
-            customPercent: discoveredPercent,
-            customWalkinPercent: customWalkin ?? discoveredPercent,
-            customBookingPercent: customBooking ?? (site == Site.magicpin ? null : discoveredPercent),
+            customPercent: null,
+            customWalkinPercent: customWalkin,
+            customBookingPercent: customBooking,
             customOfferTitle: discoveredTitle,
           );
           results.add(quoteFor(
@@ -544,10 +584,14 @@ class OfferService {
             bill: bill,
             notEligible: notEligible,
             splitCount: splitCount,
+            guests: guests,
             settings: settings,
             wallet: wallet,
-            // Fallback templates (static bank rules & caps) are always marked Estimated
+            now: effectiveDate,
+            bookingSlot: bookingSlot,
+            // Fallback templates (static rules only; never fake bank/cashback) are marked Estimated
             isEstimated: true,
+            capMagicPayByBalance: isMagicpinConnected,
           ));
         } else {
           results.add(QuoteResult(null, 'Not listed on ${site.label}'));

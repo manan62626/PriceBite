@@ -8,10 +8,11 @@ class AccountStorageService {
   static const String _accountsLegacyKey = 'pricebite_connected_accounts_v2';
   static const String _migratedV2CreditsKey = 'pricebite_migrated_v2_credits_done';
   static const String _bankCardsKey = 'pricebite_saved_bank_cards_v2';
+  static const String _walletsKey = 'pricebite_saved_wallets_v1';
 
   static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
-  /// Common Indian dining & payment cards offered during explicit card onboarding.
+  /// Common Indian banking & dining cards offered during explicit card onboarding.
   static const List<String> popularIndianCards = [
     'HDFC Swiggy Credit Card',
     'HDFC Regalia Gold',
@@ -20,6 +21,19 @@ class AccountStorageService {
     'Axis Bank Atlas / Magnus',
     'SBI Cashback Card',
     'Kotak White / Zen',
+  ];
+
+  /// Common Indian digital wallets & payment apps supported across dining platforms.
+  static const List<String> popularIndianWallets = [
+    'Paytm',
+    'MobiKwik',
+    'Amazon Pay',
+    'PhonePe',
+    'CRED Pay',
+    'LazyPay',
+    'Simpl',
+    'Freecharge',
+    'Navi UPI',
   ];
 
   static Future<Map<String, PlatformAccount>> loadAccounts() async {
@@ -129,6 +143,17 @@ class AccountStorageService {
   static Future<void> saveUserBankCards(List<String> cards) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_bankCardsKey, cards);
+    changes.value++;
+  }
+
+  static Future<List<String>> loadUserWallets() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getStringList(_walletsKey) ?? <String>[];
+  }
+
+  static Future<void> saveUserWallets(List<String> wallets) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_walletsKey, wallets);
     changes.value++;
   }
 }

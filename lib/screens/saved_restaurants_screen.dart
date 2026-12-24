@@ -158,6 +158,7 @@ class _SavedRestaurantsScreenState extends State<SavedRestaurantsScreen> {
             ...rest.galleryImages,
           }.toList();
           final maxPct = rest.maxDiscountPercentage.toInt();
+          final isVoucherOnly = rest.maxDirectDiscountPercentage <= 0 && rest.maxDiscountPercentage > 0;
           final accent = RestaurantRepository.cuisineColor(rest.cuisine);
 
           return Container(
@@ -189,11 +190,11 @@ class _SavedRestaurantsScreenState extends State<SavedRestaurantsScreen> {
                         ? Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF0D8F4F),
+                              color: isVoucherOnly ? const Color(0xFF7B2CBF) : const Color(0xFF0D8F4F),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
-                              'UP TO $maxPct% OFF',
+                              isVoucherOnly ? 'UP TO $maxPct% VCH' : 'UP TO $maxPct% OFF',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 10.5,

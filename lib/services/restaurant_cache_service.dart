@@ -6,11 +6,11 @@ import '../models/restaurant_deal.dart';
 /// Manages offline persistence for nearby restaurant results.
 /// Recomputes exact distances against current GPS on load and invalidates if moved > 1km.
 class RestaurantCacheService {
-  static const String _restaurantsKey = 'pricebite_cached_restaurants_v3';
-  static const String _locationKey = 'pricebite_cached_location_v3';
-  static const String _timestampKey = 'pricebite_cached_timestamp_v3';
-  static const String _latKey = 'pricebite_cached_lat_v3';
-  static const String _lngKey = 'pricebite_cached_lng_v3';
+  static const String _restaurantsKey = 'pricebite_cached_restaurants_v5';
+  static const String _locationKey = 'pricebite_cached_location_v5';
+  static const String _timestampKey = 'pricebite_cached_timestamp_v5';
+  static const String _latKey = 'pricebite_cached_lat_v5';
+  static const String _lngKey = 'pricebite_cached_lng_v5';
 
   /// Saves the current list of restaurants and location to local device storage.
   static Future<void> saveCache(
@@ -93,7 +93,7 @@ class RestaurantCacheService {
   static Future<void> clearCache() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      for (final suffix in ['v1', 'v2', 'v3']) {
+      for (final suffix in ['v1', 'v2', 'v3', 'v4', 'v5']) {
         await prefs.remove('pricebite_cached_restaurants_$suffix');
         await prefs.remove('pricebite_cached_location_$suffix');
         await prefs.remove('pricebite_cached_timestamp_$suffix');

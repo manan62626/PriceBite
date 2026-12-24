@@ -55,7 +55,7 @@ void main() {
   });
 
   group('Sort and Filters bottom sheets', () {
-    testWidgets('Sort sheet shows all 6 sort modes and returns chosen option', (tester) async {
+    testWidgets('Sort sheet shows all 6 sort modes without Rating: Low to High', (tester) async {
       String? chosen;
       await tester.pumpWidget(
         MaterialApp(
@@ -63,7 +63,7 @@ void main() {
             body: Builder(
               builder: (ctx) => ElevatedButton(
                 onPressed: () async {
-                  chosen = await showSortBottomSheet(ctx, currentSort: 'distance');
+                  chosen = await showSortBottomSheet(ctx, currentSort: 'relevance');
                 },
                 child: const Text('Open Sort'),
               ),
@@ -75,10 +75,11 @@ void main() {
       await tester.tap(find.text('Open Sort'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Relevance'), findsOneWidget);
       expect(find.text('Nearest First'), findsOneWidget);
       expect(find.text('Highest Discount'), findsOneWidget);
       expect(find.text('Rating: High to Low'), findsOneWidget);
-      expect(find.text('Rating: Low to High'), findsOneWidget);
+      expect(find.text('Rating: Low to High'), findsNothing);
       expect(find.text('Cost: Low to High'), findsOneWidget);
       expect(find.text('Cost: High to Low'), findsOneWidget);
 
@@ -88,8 +89,8 @@ void main() {
       expect(chosen, 'price_desc');
     });
 
-    testWidgets('Filters sheet applies multi-select vibes, deals, rating, and cost', (tester) async {
-      tester.view.physicalSize = const Size(430, 900);
+    testWidgets('Filters sheet applies multi-select dietary, distance, rating, and cost', (tester) async {
+      tester.view.physicalSize = const Size(480, 1400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
@@ -116,25 +117,39 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('❤️ Saved Spots'));
-      await tester.tap(find.text('⭐ 4.5+'));
-      await tester.drag(find.byType(ListView), const Offset(0, -350));
-      await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView), const Offset(0, -250));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('💸 Budget (< ₹1k)'));
       await tester.tap(find.text('🌿 Pure Veg'));
+      await tester.tap(find.text('📍 Within 5 km'));
+      await tester.tap(find.text('⭐ 4.5+'));
+      await tester.tap(find.text('💸 Budget (< ₹1k)'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Apply Filters (4)'), findsOneWidget);
-      await tester.tap(find.text('Apply Filters (4)'));
+      expect(find.text('Apply Filters (5)'), findsOneWidget);
+      await tester.tap(find.text('Apply Filters (5)'));
       await tester.pumpAndSettle();
 
       expect(applied, isNotNull);
       expect(applied!.dealModes, contains('saved'));
+      expect(applied!.dietary, contains('pure_veg'));
+      expect(applied!.maxDistanceKm, 5.0);
       expect(applied!.minRating, 4.5);
       expect(applied!.costBuckets, contains('budget'));
-      expect(applied!.vibes, contains('pure_veg'));
-      expect(applied!.activeChips, hasLength(4));
+      expect(applied!.activeChips, hasLength(5));
+    });
+
+    test('VegModeConfig respects weekday schedule and storage roundtrip', () async {
+      SharedPreferences.setMockInitialValues({});
+      const cfg = VegModeConfig(
+        enabled: true,
+        pureVegOnly: true,
+        allDays: false,
+        weekdays: {2, 6}, // Tue & Sat
+      );
+      await VegModeStorage.save(cfg);
+      final loaded = await VegModeStorage.load();
+      expect(loaded.enabled, isTrue);
+      expect(loaded.pureVegOnly, isTrue);
+      expect(loaded.isActiveOnDate(DateTime(2026, 12, 1)), isTrue); // Tuesday
+      expect(loaded.isActiveOnDate(DateTime(2026, 12, 2)), isFalse); // Wednesday
     });
   });
 

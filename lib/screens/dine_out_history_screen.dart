@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../logic/dine_out_calculator.dart';
+import '../models/dine_out_quote.dart';
 import '../models/saved_dine_out_comparison.dart';
 import '../services/history_storage_service.dart';
 import '../theme/app_theme.dart';
@@ -21,9 +22,12 @@ class DineOutHistoryScreen extends StatefulWidget {
   State<DineOutHistoryScreen> createState() => _DineOutHistoryScreenState();
 }
 
+enum _HistoryModeFilter { all, walkin, prebook }
+
 class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
   List<SavedDineOutComparison> _allComparisons = [];
   List<SavedDineOutComparison> _filtered = [];
+  _HistoryModeFilter _modeFilter = _HistoryModeFilter.all;
   bool _isLoading = true;
   final TextEditingController _searchController = TextEditingController();
 
@@ -52,25 +56,32 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
     if (mounted) {
       setState(() {
         _allComparisons = list;
-        _filtered = list;
         _isLoading = false;
+        _applyFilters();
       });
     }
   }
 
-  void _filter() {
+  bool _isPrebookComparison(SavedDineOutComparison c) {
+    if (c.bookingDate != null || (c.bookingSlot ?? '').isNotEmpty) return true;
+    return c.quotes.isNotEmpty && c.quotes.every((q) => q.offerType == OfferType.preBook);
+  }
+
+  void _applyFilters() {
     final query = _searchController.text.toLowerCase().trim();
-    setState(() {
-      if (query.isEmpty) {
-        _filtered = _allComparisons;
-      } else {
-        _filtered = _allComparisons.where((c) {
-          final resMatch = c.restaurantName.toLowerCase().contains(query);
-          final platMatch = c.quotes.any((q) => q.platformName.toLowerCase().contains(query));
-          return resMatch || platMatch;
-        }).toList();
-      }
-    });
+    _filtered = _allComparisons.where((c) {
+      final isPrebook = _isPrebookComparison(c);
+      if (_modeFilter == _HistoryModeFilter.prebook && !isPrebook) return false;
+      if (_modeFilter == _HistoryModeFilter.walkin && isPrebook) return false;
+      if (query.isEmpty) return true;
+      final resMatch = c.restaurantName.toLowerCase().contains(query);
+      final platMatch = c.quotes.any((q) => q.platformName.toLowerCase().contains(query));
+      return resMatch || platMatch;
+    }).toList();
+  }
+
+  void _filter() {
+    setState(_applyFilters);
   }
 
   Future<void> _deleteItem(SavedDineOutComparison item) async {
@@ -156,7 +167,7 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
                         : 0,
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
                     child: TextField(
                       controller: _searchController,
                       decoration: InputDecoration(
@@ -169,6 +180,39 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
                               )
                             : null,
                       ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Row(
+                      children: [
+                        for (final entry in const [
+                          (filter: _HistoryModeFilter.all, label: 'All'),
+                          (filter: _HistoryModeFilter.walkin, label: 'Walk-in'),
+                          (filter: _HistoryModeFilter.prebook, label: 'Pre-book'),
+                        ])
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(entry.label, style: const TextStyle(fontSize: 12)),
+                              selected: _modeFilter == entry.filter,
+                              selectedColor: const Color(0xFF0D8F4F),
+                              labelStyle: TextStyle(
+                                fontWeight: _modeFilter == entry.filter ? FontWeight.bold : FontWeight.w500,
+                                color: _modeFilter == entry.filter ? Colors.white : null,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              showCheckmark: false,
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                setState(() {
+                                  _modeFilter = entry.filter;
+                                  _applyFilters();
+                                });
+                              },
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
@@ -393,6 +437,24 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
                             'Bill: ${DineOutCalculator.formatRupees(item.totalBill)} • $formattedDate',
                             style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
                           ),
+                          if (item.bookingDate != null || (item.bookingSlot ?? '').isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                [
+                                  'Pre-book',
+                                  if (item.bookingDate != null)
+                                    DateFormat('EEE, d MMM').format(item.bookingDate!),
+                                  if ((item.bookingSlot ?? '').isNotEmpty)
+                                    '${item.bookingSlot![0].toUpperCase()}${item.bookingSlot!.substring(1)}',
+                                ].join(' • '),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.cheapestGreen,
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),

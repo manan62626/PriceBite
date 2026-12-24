@@ -2,9 +2,6 @@ import 'package:flutter/material.dart';
 import '../models/restaurant_deal.dart';
 
 class RestaurantRepository {
-  /// Empty list by default - all restaurants are loaded 100% dynamically from live GPS & platform APIs.
-  static List<Restaurant> get nearbyRestaurants => const [];
-
   static Restaurant createCustomRestaurant({
     required String name,
     required String area,

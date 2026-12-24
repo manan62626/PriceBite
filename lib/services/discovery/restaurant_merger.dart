@@ -22,16 +22,68 @@ class RestaurantMerger {
     'dining', 'dine', 'hotel', 'hotels', 'lounge', 'bar', 'bistro',
   };
 
-  /// Normalizes display text for punctuation-insensitive search matching.
+  static const Set<String> _genericFoodWords = {
+    'burger', 'burgers', 'pizza', 'pizzas', 'biryani', 'chicken', 'momos',
+    'coffee', 'tea', 'chai', 'roll', 'rolls', 'grill', 'grills', 'sweets',
+    'bakers', 'bakery', 'corner', 'point', 'express', 'hub', 'club', 'house',
+  };
+
+  /// Normalizes display text for punctuation- and spelling-insensitive matching.
   static String normalizeSearchText(String raw) {
     return raw
         .toLowerCase()
         .replaceAll('&', ' and ')
-        .replaceAll(RegExp(r"\bbbq\b"), 'barbeque')
+        .replaceAll(RegExp(r'\bbarbecue\b|\bbbq\b'), 'barbeque')
+        .replaceAll(RegExp(r'\brestobar\b|\brestrobar\b'), 'restro bar')
+        .replaceAll(RegExp(r'\bcaffe\b'), 'cafe')
+        .replaceAll(RegExp(r'\bxpress\b'), 'express')
+        .replaceAll(RegExp(r'\bdhabha\b'), 'dhaba')
+        .replaceAll(RegExp(r'\bbiriyani\b'), 'biryani')
+        .replaceAll(RegExp(r'\bkababs?\b'), 'kebab')
+        .replaceAll(RegExp(r'\bchilly\b|\bchili\b|\bchillies\b'), 'chilli')
         .replaceAll(RegExp(r"['’`´]"), '')
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+  }
+
+  static int _editDistance(String a, String b) {
+    if (a == b) return 0;
+    if (a.isEmpty) return b.length;
+    if (b.isEmpty) return a.length;
+    final prev = List<int>.generate(b.length + 1, (i) => i);
+    final curr = List<int>.filled(b.length + 1, 0);
+    for (var i = 1; i <= a.length; i++) {
+      curr[0] = i;
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
+        curr[j] = [
+          curr[j - 1] + 1,
+          prev[j] + 1,
+          prev[j - 1] + cost,
+        ].reduce((x, y) => x < y ? x : y);
+      }
+      for (var j = 0; j <= b.length; j++) {
+        prev[j] = curr[j];
+      }
+    }
+    return prev[b.length];
+  }
+
+  static bool _fuzzyTokenMatch(String a, String b) {
+    if (a == b) return true;
+    if ((a.length - b.length).abs() > 2) return false;
+    if (a.length < 5 || b.length < 5) return false;
+    final maxDist = (a.length >= 8 && b.length >= 8) ? 2 : 1;
+    return _editDistance(a, b) <= maxDist;
+  }
+
+  static bool _fuzzyTokenListsMatch(List<String> a, List<String> b) {
+    if (a.isEmpty || b.isEmpty || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_fuzzyTokenMatch(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   /// Extracts clean stemmed brand/name tokens for comparison & fuzzy matching.
@@ -142,25 +194,22 @@ class RestaurantMerger {
       if (distM == null || distM <= 500.0) return true;
     }
 
-    // 3. Exact or near-exact canonical name match (punctuation/plural/suffix agnostic)
+    // 3. Exact or near-exact canonical / spelling-variant name match
     final keyA = canonicalBaseKey(a.name);
     final keyB = canonicalBaseKey(b.name);
-    if (keyA.isNotEmpty && keyA == keyB) {
+    final toksA = canonicalTokens(a.name);
+    final toksB = canonicalTokens(b.name);
+    if ((keyA.isNotEmpty && keyA == keyB) || _fuzzyTokenListsMatch(toksA, toksB)) {
       if (distM != null) return distM <= 1200.0;
       return _isSameSectorIfNoCoords(a, b);
     }
 
-    // 4. Tight GPS coordinate match (e.g. same storefront pin under an alias name)
-    if (distM != null && distM <= 35.0) {
-      // Exact overlapping GPS coordinates (<15m) with shared food/area token,
-      // or <=35m with at least one shared significant token
-      final toksA = canonicalTokens(a.name).toSet();
-      final toksB = canonicalTokens(b.name).toSet();
-      final sharedBrandTok = toksA.intersection(toksB).isNotEmpty;
-      if (sharedBrandTok) return true;
-      if (distM <= 15.0 && _compatibleCategory(a.cuisine, b.cuisine)) {
-        return true;
-      }
+    // 4. Tight GPS coordinate match (e.g. same storefront pin under a short/extended variant name)
+    if (distM != null && distM <= 120.0) {
+      final brandToksA = toksA.where((t) => !_genericFoodWords.contains(t)).toSet();
+      final brandToksB = toksB.where((t) => !_genericFoodWords.contains(t)).toSet();
+      final sharedDistinctBrand = brandToksA.intersection(brandToksB).isNotEmpty;
+      if (sharedDistinctBrand) return true;
     }
 
     // 5. Alias cross-check
@@ -176,18 +225,9 @@ class RestaurantMerger {
     return false;
   }
 
-  static bool _compatibleCategory(String c1, String c2) {
-    final l1 = c1.toLowerCase();
-    final l2 = c2.toLowerCase();
-    if (l1.contains('multi-cuisine') || l2.contains('multi-cuisine')) return true;
-    final words1 = l1.split(RegExp(r'[^a-z]+')).where((w) => w.length > 3).toSet();
-    final words2 = l2.split(RegExp(r'[^a-z]+')).where((w) => w.length > 3).toSet();
-    return words1.intersection(words2).isNotEmpty;
-  }
-
   static double _maxOfferPct(PlatformDiningOffer offer) {
-    final w = offer.walkIn.percentage;
-    final b = offer.preBook.percentage;
+    final w = offer.walkIn.isVoucher ? 0.0 : offer.walkIn.percentage;
+    final b = offer.preBook.isVoucher ? 0.0 : offer.preBook.percentage;
     return w > b ? w : b;
   }
 
@@ -252,7 +292,7 @@ class RestaurantMerger {
       if (hint != null && r.platformOffers[hint] != null) {
         return _maxOfferPct(r.platformOffers[hint]!);
       }
-      return r.maxDiscountPercentage;
+      return r.maxDirectDiscountPercentage;
     }
 
     String platformFor(Restaurant r, String? hint) {
@@ -392,8 +432,8 @@ class RestaurantMerger {
         updatedLinks.removeWhere((l) => l.site == site);
         updatedLinks.add(PlatformLink(site, offer.payBillWebUrl, platId));
 
-        final w = offer.walkIn.percentage;
-        final b = offer.preBook.percentage;
+        final w = offer.walkIn.isVoucher ? 0.0 : offer.walkIn.percentage;
+        final b = offer.preBook.isVoucher ? 0.0 : offer.preBook.percentage;
         if (w > 0 || b > 0) {
           await offerService.saveCustomPlatformOffers(
             r.id,
@@ -412,7 +452,7 @@ class RestaurantMerger {
   /// same Google Maps place ID, map link, or storefront pin (<=25m), they are merged.
   static Future<List<Restaurant>> mergeWithGoogleVenueCheck(
     List<Restaurant> restaurants, {
-    int maxLookups = 8,
+    int maxLookups = 12,
     Future<GoogleVenueDetails?> Function(Restaurant r)? lookupOverride,
   }) async {
     if (restaurants.length < 2) return restaurants;
@@ -434,7 +474,7 @@ class RestaurantMerger {
         final a = restaurants[i];
         final b = restaurants[j];
         final dMeters = distanceMetersBetween(a, b);
-        if (dMeters == null || dMeters > 250.0) continue;
+        if (dMeters == null || dMeters > 450.0) continue;
 
         final toksA = canonicalTokens(a.name).toSet();
         final toksB = canonicalTokens(b.name).toSet();
@@ -453,17 +493,27 @@ class RestaurantMerger {
       ..sort();
     final toCheck = sortedIndices.take(maxLookups).toList();
     final updated = List<Restaurant>.from(restaurants);
+    final googleNamesByPlaceId = <String, String>{};
 
     await Future.wait(toCheck.map((idx) async {
       final r = updated[idx];
       if (r.googlePlaceId != null && r.googlePlaceId!.isNotEmpty) return;
       try {
-        final details = await lookupFn(r).timeout(const Duration(seconds: 4), onTimeout: () => null);
+        Future<GoogleVenueDetails?> safeLookup() async => await lookupFn(r);
+        final details = await safeLookup().timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => null,
+        );
         if (details != null) {
           // Guard against distant false Google Places match (> 800m away from restaurant's own pin)
           if (r.lat != null && r.lng != null && details.lat != null && details.lng != null) {
             final mismatchMeters = Geolocator.distanceBetween(r.lat!, r.lng!, details.lat!, details.lng!);
             if (mismatchMeters > 800.0) return;
+          }
+          if (details.placeId != null &&
+              details.name != null &&
+              details.name!.trim().isNotEmpty) {
+            googleNamesByPlaceId[details.placeId!] = details.name!.trim();
           }
           updated[idx] = r.copyWith(
             googlePlaceId: details.placeId ?? r.googlePlaceId,
@@ -486,7 +536,6 @@ class RestaurantMerger {
     for (final r in updated) {
       final idx = clustered.indexWhere((c) {
         if (areSamePhysicalVenue(c, r)) return true;
-        // Also catch case where resolved Google Maps Place coordinates coincide (<= 25m)
         if (c.googlePlaceId != null && r.googlePlaceId != null && c.googlePlaceId == r.googlePlaceId) {
           return true;
         }
@@ -495,10 +544,8 @@ class RestaurantMerger {
       if (idx == -1) {
         clustered.add(r);
       } else {
-        final mapsName = (r.googlePlaceId == clustered[idx].googlePlaceId &&
-                clustered[idx].aliases.isNotEmpty)
-            ? null
-            : null;
+        final sharedPid = r.googlePlaceId ?? clustered[idx].googlePlaceId;
+        final mapsName = sharedPid != null ? googleNamesByPlaceId[sharedPid] : null;
         clustered[idx] = combineRecords(
           clustered[idx],
           r,

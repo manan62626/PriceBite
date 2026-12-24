@@ -11,6 +11,8 @@ class DineOutBreakdown {
   final double afterPlatform;
   final double bankDiscount;
   final bool bankMinBillMet;
+  final double creditsApplied;
+  final double coverCharge;
   final double payable;
   final double totalSpent;
   final double effectiveCost;
@@ -25,6 +27,8 @@ class DineOutBreakdown {
     required this.afterPlatform,
     required this.bankDiscount,
     required this.bankMinBillMet,
+    this.creditsApplied = 0.0,
+    this.coverCharge = 0.0,
     required this.payable,
     required this.totalSpent,
     required this.effectiveCost,
@@ -90,10 +94,12 @@ class DineOutCalculator {
     // 1. eligible = bill − notEligible
     final eligible = max(0.0, cleanBill - cleanNotEligible);
 
-    // 2. platformDiscount = min(eligible × offer%, cap if set)
+    // 2. platformDiscount = min(eligible × offer%, cap if set) or flat discount
     double rawPlatformDiscount = 0.0;
     if (quote.platformOfferPercent > 0) {
       rawPlatformDiscount = eligible * (quote.platformOfferPercent / 100.0);
+    } else if (quote.platformFlatDiscount > 0) {
+      rawPlatformDiscount = min(quote.platformFlatDiscount, eligible);
     }
     double platformDiscount = rawPlatformDiscount;
     if (quote.platformOfferCap != null && quote.platformOfferCap! > 0) {
@@ -104,7 +110,7 @@ class DineOutCalculator {
     // 3. afterPlatform = bill − platformDiscount
     final afterPlatform = round(max(0.0, cleanBill - platformDiscount));
 
-    // 4. bankDiscount = 0 if afterPlatform < minimum bill, else min(afterPlatform × bank%, cap if set)
+    // 4. bankDiscount = 0 if afterPlatform < minimum bill, else min(afterPlatform × bank%, cap if set) or flat discount
     bool bankMinBillMet = true;
     if (quote.bankOfferMinBill != null && quote.bankOfferMinBill! > 0) {
       if (afterPlatform < quote.bankOfferMinBill!) {
@@ -113,17 +119,24 @@ class DineOutCalculator {
     }
 
     double bankDiscount = 0.0;
-    if (bankMinBillMet && quote.bankOfferPercent > 0) {
-      double rawBankDiscount = afterPlatform * (quote.bankOfferPercent / 100.0);
-      if (quote.bankOfferCap != null && quote.bankOfferCap! > 0) {
-        rawBankDiscount = min(rawBankDiscount, quote.bankOfferCap!);
+    if (bankMinBillMet) {
+      if (quote.bankOfferPercent > 0) {
+        double rawBankDiscount = afterPlatform * (quote.bankOfferPercent / 100.0);
+        if (quote.bankOfferCap != null && quote.bankOfferCap! > 0) {
+          rawBankDiscount = min(rawBankDiscount, quote.bankOfferCap!);
+        }
+        bankDiscount = round(max(0.0, rawBankDiscount));
+      } else if (quote.bankFlatDiscount > 0) {
+        bankDiscount = round(max(0.0, min(quote.bankFlatDiscount, afterPlatform)));
       }
-      bankDiscount = round(max(0.0, rawBankDiscount));
     }
 
-    // 5. payable = afterPlatform − bankDiscount + convenienceFee
+    // 5. payable = max(0, afterPlatform − bankDiscount − creditsApplied) + convenienceFee
+    final afterBank = max(0.0, afterPlatform - bankDiscount);
+    final cleanCredits = round(min(afterBank, max(0.0, quote.creditsApplied)));
     final cleanConvenience = quote.convenienceFee < 0 ? 0.0 : quote.convenienceFee;
-    final payable = round(max(0.0, afterPlatform - bankDiscount + cleanConvenience));
+    final payable = round(max(0.0, afterBank - cleanCredits + cleanConvenience));
+    final cleanCover = round(max(0.0, quote.coverCharge));
 
     // 6. totalSpent = payable + (bookingAmount if NOT adjusted, else 0)
     final cleanBooking = quote.bookingAmount < 0 ? 0.0 : quote.bookingAmount;
@@ -146,6 +159,8 @@ class DineOutCalculator {
       afterPlatform: afterPlatform,
       bankDiscount: bankDiscount,
       bankMinBillMet: bankMinBillMet,
+      creditsApplied: cleanCredits,
+      coverCharge: cleanCover,
       payable: payable,
       totalSpent: totalSpent,
       effectiveCost: effectiveCost,

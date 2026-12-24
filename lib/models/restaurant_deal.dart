@@ -11,6 +11,7 @@ class OfferDetail {
   final double couponCap;
   final double minBill;
   final String description;
+  final bool isVoucher;
 
   const OfferDetail({
     this.percentage = 0.0,
@@ -23,6 +24,7 @@ class OfferDetail {
     this.couponCap = 0.0,
     this.minBill = 0.0,
     this.description = '',
+    this.isVoucher = false,
   });
 
   OfferDetail copyWith({
@@ -36,6 +38,7 @@ class OfferDetail {
     double? couponCap,
     double? minBill,
     String? description,
+    bool? isVoucher,
   }) {
     return OfferDetail(
       percentage: percentage ?? this.percentage,
@@ -48,6 +51,7 @@ class OfferDetail {
       couponCap: couponCap ?? this.couponCap,
       minBill: minBill ?? this.minBill,
       description: description ?? this.description,
+      isVoucher: isVoucher ?? this.isVoucher,
     );
   }
 
@@ -62,6 +66,7 @@ class OfferDetail {
         'couponCap': couponCap,
         'minBill': minBill,
         'description': description,
+        'isVoucher': isVoucher,
       };
 
   factory OfferDetail.fromJson(Map<String, dynamic> json) => OfferDetail(
@@ -75,6 +80,7 @@ class OfferDetail {
         couponCap: (json['couponCap'] as num?)?.toDouble() ?? 0.0,
         minBill: (json['minBill'] as num?)?.toDouble() ?? 0.0,
         description: json['description'] as String? ?? '',
+        isVoucher: json['isVoucher'] as bool? ?? false,
       );
 }
 
@@ -108,8 +114,8 @@ class BankOfferDetail {
 }
 
 class PlatformDiningOffer {
-  final String platformKey; // 'district', 'swiggy', 'eazydiner'
-  final String platformName; // 'District', 'Swiggy Dineout', 'EazyDiner'
+  final String platformKey; // 'district', 'swiggy', 'eazydiner', 'magicpin'
+  final String platformName; // 'District', 'Swiggy Dineout', 'EazyDiner', 'Magicpin'
   final OfferDetail preBook;
   final OfferDetail walkIn;
   final BankOfferDetail bankOffer;
@@ -287,6 +293,20 @@ class Restaurant {
     for (final offer in platformOffers.values) {
       if (offer.preBook.percentage > maxVal) maxVal = offer.preBook.percentage;
       if (offer.walkIn.percentage > maxVal) maxVal = offer.walkIn.percentage;
+    }
+    return maxVal;
+  }
+
+  /// Returns the highest direct dine-in/pre-book discount percentage, ignoring voucher-only deals.
+  double get maxDirectDiscountPercentage {
+    double maxVal = 0.0;
+    for (final offer in platformOffers.values) {
+      if (!offer.preBook.isVoucher && offer.preBook.percentage > maxVal) {
+        maxVal = offer.preBook.percentage;
+      }
+      if (!offer.walkIn.isVoucher && offer.walkIn.percentage > maxVal) {
+        maxVal = offer.walkIn.percentage;
+      }
     }
     return maxVal;
   }

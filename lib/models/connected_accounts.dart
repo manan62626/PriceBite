@@ -1,5 +1,5 @@
 class PlatformAccount {
-  final String platformKey; // 'district', 'swiggy', 'eazydiner'
+  final String platformKey; // 'district', 'swiggy', 'eazydiner', 'magicpin'
   final String displayName;
   final bool isLoggedIn;
   final String userName;
@@ -92,8 +92,8 @@ class PlatformAccount {
         phoneNumber: '',
         availableCredits: 0.0,
         creditName: 'District Credits',
-        membership: 'District VIP',
-        savedCards: ['HDFC Regalia Gold', 'ICICI Sapphiro'],
+        membership: 'None',
+        savedCards: const [],
         lastUpdated: DateTime.now(),
       );
 
@@ -105,8 +105,8 @@ class PlatformAccount {
         phoneNumber: '',
         availableCredits: 0.0,
         creditName: 'Swiggy Dinecash',
-        membership: 'Swiggy One',
-        savedCards: ['HDFC Swiggy Credit Card', 'Axis Bank Atlas'],
+        membership: 'None',
+        savedCards: const [],
         lastUpdated: DateTime.now(),
       );
 
@@ -118,8 +118,8 @@ class PlatformAccount {
         phoneNumber: '',
         availableCredits: 0.0,
         creditName: 'EazyPoints & Wallet',
-        membership: 'EazyDiner Prime',
-        savedCards: ['IndusInd EazyDiner Card', 'SBI Cashback'],
+        membership: 'None',
+        savedCards: const [],
         lastUpdated: DateTime.now(),
       );
 
@@ -131,8 +131,8 @@ class PlatformAccount {
         phoneNumber: '',
         availableCredits: 0.0,
         creditName: 'Magicredits',
-        membership: 'Magicpin Pro',
-        savedCards: ['UPI', 'HDFC Bank Cards'],
+        membership: 'None',
+        savedCards: const [],
         lastUpdated: DateTime.now(),
       );
 }

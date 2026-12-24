@@ -82,6 +82,30 @@ class DineOutDetailSheet extends StatelessWidget {
                           '• $formattedDate',
                           style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                         ),
+                        if (comparison.bookingDate != null || (comparison.bookingSlot ?? '').isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppTheme.cheapestGreen.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              [
+                                'Pre-book',
+                                if (comparison.bookingDate != null)
+                                  DateFormat('EEE, d MMM').format(comparison.bookingDate!),
+                                if ((comparison.bookingSlot ?? '').isNotEmpty)
+                                  '${comparison.bookingSlot![0].toUpperCase()}${comparison.bookingSlot!.substring(1)}',
+                              ].join(' • '),
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.cheapestGreen,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -154,7 +178,8 @@ class DineOutDetailSheet extends StatelessWidget {
                           const DataColumn(
                             label: Text('Calculation Step', style: TextStyle(fontWeight: FontWeight.bold)),
                           ),
-                          ...comparison.quotes.map((q) {
+                          ...evaluation.rankedBreakdowns.map((b) {
+                            final q = b.quote;
                             final isWinner = evaluation.winner?.quote.id == q.id;
                             return DataColumn(
                               label: Row(
@@ -196,7 +221,24 @@ class DineOutDetailSheet extends StatelessWidget {
                                 : '₹0',
                             textColor: Colors.green,
                           ),
+                          if (evaluation.rankedBreakdowns.any((b) => b.creditsApplied > 0))
+                            _buildRow(
+                              'Credits Applied',
+                              evaluation.rankedBreakdowns,
+                              (b) => b.creditsApplied > 0
+                                  ? '- ${DineOutCalculator.formatRupees(b.creditsApplied)}'
+                                  : '₹0',
+                              textColor: Colors.teal,
+                            ),
                           _buildRow('Convenience Fee', evaluation.rankedBreakdowns, (b) => '+ ${DineOutCalculator.formatRupees(b.quote.convenienceFee)}'),
+                          if (evaluation.rankedBreakdowns.any((b) => b.coverCharge > 0))
+                            _buildRow(
+                              'Redeemable Cover',
+                              evaluation.rankedBreakdowns,
+                              (b) => b.coverCharge > 0
+                                  ? '${DineOutCalculator.formatRupees(b.coverCharge)} (adjusted)'
+                                  : '₹0',
+                            ),
                           _buildRow('Payable at Restaurant', evaluation.rankedBreakdowns, (b) => DineOutCalculator.formatRupees(b.payable), isBold: true),
                           _buildRow(
                             'Booking Fee Paid',
@@ -272,9 +314,6 @@ class DineOutDetailSheet extends StatelessWidget {
     Color? textColor,
     String? winnerId,
   }) {
-    final breakdownByQuoteId = {
-      for (final b in rankedBreakdowns) b.quote.id: b,
-    };
     return DataRow(
       cells: [
         DataCell(
@@ -286,14 +325,8 @@ class DineOutDetailSheet extends StatelessWidget {
             ),
           ),
         ),
-        ...comparison.quotes.map((q) {
-          final breakdown = breakdownByQuoteId[q.id] ??
-              DineOutCalculator.calculateBreakdown(
-                bill: comparison.totalBill,
-                notEligible: comparison.notEligibleAmount,
-                quote: q,
-              );
-          final isWinner = winnerId == q.id;
+        ...rankedBreakdowns.map((breakdown) {
+          final isWinner = winnerId == breakdown.quote.id;
 
           return DataCell(
             Text(

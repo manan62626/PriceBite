@@ -1,8 +1,8 @@
 name: pricebite
-description: "PriceBite - Dine-out price comparison app comparing District, Swiggy Dineout, and EazyDiner."
+description: "PriceBite - Dine-out price comparison app comparing District, Swiggy Dineout, EazyDiner, and Magicpin."
 publish_to: 'none'
 
-version: 1.0.5+6
+version: 1.0.7+8
 
 environment:
   sdk: ^3.13.7
@@ -19,6 +19,9 @@ dependencies:
   geolocator: ^14.1.2
   webview_flutter: ^4.14.1
   cached_network_image: ^4.1.1
+  speech_to_text: ^7.5.0
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:

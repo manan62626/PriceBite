@@ -40,13 +40,16 @@ class OfferRepo {
     return body;
   }
 
-  Future<PageOffers> load(PlatformLink l, {bool force = false}) async {
-    final hit = _cache[l.fetchUrl];
+  Future<PageOffers> load(PlatformLink l, {bool force = false, DateTime? now}) async {
+    final t = now ?? DateTime.now();
+    final dateKey = '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
+    final cacheKey = '${l.fetchUrl}|$dateKey';
+    final hit = _cache[cacheKey];
     if (!force && hit != null && DateTime.now().difference(hit.at) < const Duration(minutes: 10)) {
       return hit.page;
     }
-    final page = parseOffers(l.site, await html(l.fetchUrl));
-    _cache[l.fetchUrl] = (at: DateTime.now(), page: page);
+    final page = parseOffers(l.site, await html(l.fetchUrl), now: t);
+    _cache[cacheKey] = (at: DateTime.now(), page: page);
     return page;
   }
 }

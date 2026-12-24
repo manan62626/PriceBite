@@ -1,18 +1,23 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../services/account_storage_service.dart';
 import '../services/platform_session_service.dart';
 import '../theme/app_theme.dart';
 
-/// In-app official browser view for connecting platforms, booking tables right inside
-/// PriceBite, or completing EazyDiner PayEazy checkout with local session cookies & UPI handoff.
+/// In-app official browser view for:
+/// - Connecting platform accounts with automatic login detection & auto-close (no Done button)
+/// - Book Seats & Pay Bill inside PriceBite across all 4 platforms with UPI payment handoff
+/// - Post-checkout credit balance sync & payment/booking confirmation detection
 class PlatformWebViewScreen extends StatefulWidget {
   final String platformKey;
   final PlatformWebMode mode;
   final String? initialUrl;
   final String? restaurantName;
+  final double? billAmount;
 
   const PlatformWebViewScreen({
     super.key,
@@ -20,26 +25,43 @@ class PlatformWebViewScreen extends StatefulWidget {
     required this.mode,
     this.initialUrl,
     this.restaurantName,
+    this.billAmount,
   });
 
   @override
   State<PlatformWebViewScreen> createState() => _PlatformWebViewScreenState();
 }
 
-class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
+class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
+    with WidgetsBindingObserver {
   late final PlatformWebConfig _config;
   late final WebViewController _controller;
+
+  Timer? _pollTimer;
   double _progress = 0.0;
   String _currentUrl = '';
   bool _canGoBack = false;
   bool _syncDetected = false;
+  bool _txConfirmed = false;
+  bool _autoClosing = false;
+  bool _pendingResetHandled = false;
+  bool _visitedSyncUrl = false;
+  bool _launchedExternalPayment = false;
+  bool _userSteppedBack = false;
+  DateTime? _lastUserTapAt;
+  int _transientRetries = 0;
+
+  double? _creditsBefore;
   double? _syncedCredits;
   String? _syncedMembership;
-  bool _pendingResetHandled = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+    });
     _config = PlatformSessionService.configFor(widget.platformKey) ??
         PlatformSessionService.configs['district']!;
 
@@ -50,13 +72,23 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
         );
     _currentUrl = startUrl;
 
+    _loadInitialCredits();
+
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(PlatformSessionService.mobileUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (p) {
             if (!mounted) return;
             setState(() => _progress = p / 100.0);
+          },
+          onUrlChange: (change) {
+            final u = change.url;
+            if (u != null && u.isNotEmpty && mounted) {
+              setState(() => _currentUrl = u);
+              unawaited(_inspectPage(u));
+            }
           },
           onPageStarted: (url) {
             if (!mounted) return;
@@ -77,71 +109,252 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
               }
             }
 
-            await _inspectAndSync(url);
+            if (_config.key == 'magicpin' && _transientRetries < 2) {
+              try {
+                final bodySample = await _controller.runJavaScriptReturningResult(
+                  'document.body ? document.body.innerText.slice(0, 140) : ""',
+                );
+                if (bodySample.toString().toLowerCase().contains('temporarily unavailable')) {
+                  _transientRetries++;
+                  Future.delayed(const Duration(milliseconds: 1800), () {
+                    if (mounted) _controller.reload();
+                  });
+                  return;
+                }
+              } catch (_) {}
+            }
+
+            try {
+              await _controller.runJavaScript(PlatformSessionService.hideAppUpsellBannerJs);
+              if (widget.mode != PlatformWebMode.connect) {
+                // Ensure payment popups (window.open / target="_blank") navigate cleanly inside WebView.
+                await _controller.runJavaScript(r'''
+                  (function() {
+                    try {
+                      if (!window.__pbWindowOpenPatched) {
+                        window.__pbWindowOpenPatched = true;
+                        var origOpen = window.open;
+                        window.open = function(u) {
+                          if (u && typeof u === 'string' && !/^javascript:/i.test(u)) {
+                            window.location.href = u;
+                            return window;
+                          }
+                          return origOpen ? origOpen.apply(window, arguments) : null;
+                        };
+                      }
+                      var links = document.querySelectorAll('a[target="_blank"]');
+                      for (var i = 0; i < links.length; i++) {
+                        links[i].setAttribute('target', '_self');
+                      }
+                    } catch (_) {}
+                  })();
+                ''');
+                if (widget.mode == PlatformWebMode.payBill &&
+                    widget.billAmount != null &&
+                    widget.billAmount! > 0) {
+                  final prefillJs = PlatformSessionService.buildBillPrefillScript(
+                    _config.key,
+                    widget.billAmount!,
+                    allowAutoClick: !_userSteppedBack,
+                  );
+                  if (prefillJs.isNotEmpty) {
+                    await _controller.runJavaScript(prefillJs);
+                  }
+                }
+              }
+            } catch (_) {}
+
+            await _inspectPage(url);
             if (mounted) setState(() {});
           },
           onNavigationRequest: (request) async {
             final url = request.url;
             final parsed = Uri.tryParse(url);
-            if (parsed != null && PlatformSessionService.isExternalAppUri(parsed)) {
-              await _launchExternalScheme(url);
-              return NavigationDecision.prevent;
+            if (parsed != null) {
+              if (PlatformSessionService.isPaymentOrDialerUri(parsed)) {
+                _launchedExternalPayment = true;
+                await _launchExternalScheme(url);
+                return NavigationDecision.prevent;
+              }
+              if (widget.mode != PlatformWebMode.connect) {
+                final userAppUrl = PlatformSessionService.resolveUserTriggeredAppUrl(parsed);
+                if (userAppUrl != null) {
+                  final parsedApp = Uri.tryParse(userAppUrl);
+                  final recentTap = _lastUserTapAt != null &&
+                      DateTime.now().difference(_lastUserTapAt!).inSeconds <= 10;
+                  final isExplicitCheckoutHandoff =
+                      (parsedApp?.scheme.toLowerCase() == 'magicpin') ||
+                      (parsed.host.contains('magicpin.in') &&
+                          parsed.path.replaceAll(RegExp(r'/+$'), '') == '/app') ||
+                      (parsedApp?.scheme.toLowerCase() == 'swiggydiners') ||
+                      parsed.scheme == 'intent';
+                  if (recentTap || isExplicitCheckoutHandoff) {
+                    _launchedExternalPayment = true;
+                    await _launchExternalScheme(userAppUrl, rawOriginal: url);
+                    return NavigationDecision.prevent;
+                  }
+                }
+              }
+              if (PlatformSessionService.isBlockedAppHijackUri(parsed)) {
+                return NavigationDecision.prevent;
+              }
             }
             return NavigationDecision.navigate;
           },
         ),
       )
       ..loadRequest(Uri.parse(startUrl));
+
+    // Poll periodically so SPA OTP transitions / React hydration are caught immediately
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 750), (_) {
+      if (!mounted || _autoClosing) return;
+      unawaited(_inspectPage(_currentUrl));
+    });
   }
 
-  Future<void> _launchExternalScheme(String rawUrl) async {
-    final resolved = PlatformSessionService.resolveExternalUri(rawUrl);
+  Future<void> _loadInitialCredits() async {
+    try {
+      final accs = await AccountStorageService.loadAccounts();
+      _creditsBefore = accs[_config.key]?.availableCredits;
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _launchedExternalPayment && mounted) {
+      _launchedExternalPayment = false;
+      Future.delayed(const Duration(milliseconds: 600), () {
+        if (!mounted) return;
+        unawaited(_inspectPage(_currentUrl));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  static const MethodChannel _nativeChannel = MethodChannel('com.pricebite/share_receiver');
+
+  Future<void> _launchExternalScheme(String rawUrl, {String? rawOriginal}) async {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return;
+
+    // On Android, dispatch exact-case deep links (`magicpin://walletRecharge?...`) and full
+    // `intent://...#Intent;package=...;end` URIs natively without Dart Uri host lowercasing.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final ok = await _nativeChannel.invokeMethod<bool>(
+          'launchExternalUri',
+          {'url': trimmed},
+        );
+        if (ok == true) return;
+      } catch (_) {}
+    }
+
+    final resolved = PlatformSessionService.resolveExternalUri(trimmed);
     if (resolved == null) return;
     try {
       final launched = await launchUrl(resolved, mode: LaunchMode.externalApplication);
-      if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Could not open payment or partner app for ${resolved.scheme}://'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      if (!launched) {
+        final fallback = PlatformSessionService.extractIntentFallbackUri(rawOriginal ?? trimmed);
+        if (fallback != null && mounted) {
+          await _controller.loadRequest(fallback);
+          return;
+        }
+        if (mounted) {
+          final isApp = PlatformSessionService.isPlatformAppScheme(resolved.scheme);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                isApp
+                    ? 'Could not open ${_config.name} app — check that it is installed'
+                    : 'Could not open UPI / payment app for ${resolved.scheme}://',
+              ),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
       }
     } catch (_) {}
   }
 
-  Future<void> _inspectAndSync(String url) async {
+  Future<void> _inspectPage(String url) async {
+    if (!mounted) return;
     try {
-      final script = PlatformSessionService.buildInspectionScript(_config.key);
-      final res = await _controller.runJavaScriptReturningResult(script);
+      final canGoBack = await _controller.canGoBack();
+      if (canGoBack != _canGoBack && mounted) {
+        setState(() => _canGoBack = canGoBack);
+      }
+      final res = await _controller.runJavaScriptReturningResult(
+        PlatformSessionService.buildInspectionScript(_config.key),
+      );
       final snap = PlatformSessionService.parseInspectionResult(res);
+
+      if (widget.mode != PlatformWebMode.connect) {
+        final txRes = await _controller.runJavaScriptReturningResult(
+          PlatformSessionService.buildTransactionWatchScript(),
+        );
+        if (PlatformSessionService.parseTransactionConfirmed(txRes)) {
+          _txConfirmed = true;
+        }
+      }
+
       if (snap != null && snap.loggedIn) {
         await PlatformSessionService.applySyncedSnapshot(_config.key, snap);
         if (!mounted) return;
+
         setState(() {
           _syncDetected = true;
           if (snap.credits != null) _syncedCredits = snap.credits;
           if (snap.membership != null) _syncedMembership = snap.membership;
         });
+
+        if (widget.mode == PlatformWebMode.connect && !_autoClosing) {
+          // On Swiggy root home right after OTP, briefly hop to syncUrl once for Swiggy One / wallet
+          if (_config.key == 'swiggy' &&
+              !_visitedSyncUrl &&
+              !url.contains('/my-account') &&
+              snap.membership == null &&
+              snap.credits == null) {
+            _visitedSyncUrl = true;
+            await _controller.loadRequest(Uri.parse(_config.syncUrl));
+            Future.delayed(const Duration(milliseconds: 2200), _triggerAutoCloseIfConnected);
+            return;
+          }
+          _triggerAutoCloseIfConnected();
+        }
       }
     } catch (_) {}
   }
 
-  Future<void> _confirmConnectedAndClose() async {
-    await _inspectAndSync(_currentUrl);
-    if (!_syncDetected) {
-      await PlatformSessionService.applySyncedSnapshot(
-        _config.key,
-        PlatformSyncSnapshot(
-          loggedIn: true,
-          credits: _syncedCredits,
-          membership: _syncedMembership,
-        ),
-        forceConnected: true,
-      );
-    }
+  void _triggerAutoCloseIfConnected() {
+    if (!mounted || _autoClosing || !_syncDetected) return;
+    _autoClosing = true;
+    _pollTimer?.cancel();
+    Future.delayed(const Duration(milliseconds: 700), () {
+      if (!mounted) return;
+      _popWithOutcome();
+    });
+  }
+
+  Future<void> _popWithOutcome() async {
+    final accs = await AccountStorageService.loadAccounts();
+    final latestCredits = _syncedCredits ?? accs[_config.key]?.availableCredits;
     if (!mounted) return;
-    Navigator.pop(context, true);
+    Navigator.pop(
+      context,
+      PlatformWebOutcome(
+        connected: _syncDetected,
+        confirmedTransaction: _txConfirmed,
+        creditsBefore: _creditsBefore,
+        creditsAfter: latestCredits,
+        membership: _syncedMembership,
+      ),
+    );
   }
 
   Future<void> _disconnectThisPlatform() async {
@@ -153,6 +366,7 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
         _syncDetected = accs[_config.key]?.isLoggedIn ?? false;
         _syncedCredits = null;
         _syncedMembership = null;
+        _autoClosing = false;
       });
       await _controller.reload();
     }
@@ -163,7 +377,7 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
     final isConnect = widget.mode == PlatformWebMode.connect;
     final titleText = switch (widget.mode) {
       PlatformWebMode.connect => 'Connect ${_config.name}',
-      PlatformWebMode.bookSeat => 'Book Table • ${widget.restaurantName ?? _config.name}',
+      PlatformWebMode.bookSeat => 'Book Seats • ${widget.restaurantName ?? _config.name}',
       PlatformWebMode.payBill => 'Pay Bill • ${widget.restaurantName ?? _config.name}',
     };
 
@@ -172,25 +386,20 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
         if (await _controller.canGoBack()) {
+          _userSteppedBack = true;
           await _controller.goBack();
+          final canGoBack = await _controller.canGoBack();
+          if (mounted) setState(() => _canGoBack = canGoBack);
           return;
         }
-        if (context.mounted) Navigator.pop(context, _syncDetected);
+        await _popWithOutcome();
       },
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
-            icon: Icon(_canGoBack ? Icons.arrow_back : Icons.close),
-            tooltip: _canGoBack ? 'Back' : 'Close',
-            onPressed: () async {
-              if (await _controller.canGoBack()) {
-                await _controller.goBack();
-                _canGoBack = await _controller.canGoBack();
-                if (mounted) setState(() {});
-              } else if (context.mounted) {
-                Navigator.pop(context, _syncDetected);
-              }
-            },
+            icon: const Icon(Icons.close),
+            tooltip: 'Close',
+            onPressed: _popWithOutcome,
           ),
           titleSpacing: 0,
           title: Column(
@@ -219,6 +428,19 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
             ],
           ),
           actions: [
+            if (_canGoBack)
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                tooltip: 'Back',
+                onPressed: () async {
+                  if (await _controller.canGoBack()) {
+                    _userSteppedBack = true;
+                    await _controller.goBack();
+                    final canGoBack = await _controller.canGoBack();
+                    if (mounted) setState(() => _canGoBack = canGoBack);
+                  }
+                },
+              ),
             IconButton(
               icon: const Icon(Icons.refresh, size: 20),
               tooltip: 'Reload',
@@ -229,22 +451,6 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
                 icon: const Icon(Icons.logout_rounded, size: 20),
                 tooltip: 'Disconnect ${_config.name}',
                 onPressed: _disconnectThisPlatform,
-              ),
-            if (isConnect)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.cheapestGreen,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    minimumSize: const Size(0, 32),
-                  ),
-                  onPressed: _confirmConnectedAndClose,
-                  child: Text(
-                    _syncDetected ? 'Synced ✓' : 'Done',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                ),
               ),
           ],
           bottom: _progress > 0 && _progress < 1
@@ -265,12 +471,12 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 color: _syncDetected
-                    ? AppTheme.cheapestGreen.withValues(alpha: 0.1)
+                    ? AppTheme.cheapestGreen.withValues(alpha: 0.12)
                     : _config.color.withValues(alpha: 0.08),
                 child: Row(
                   children: [
                     Icon(
-                      _syncDetected ? Icons.verified_user_rounded : Icons.shield_outlined,
+                      _syncDetected ? Icons.check_circle_rounded : Icons.shield_outlined,
                       size: 16,
                       color: _syncDetected ? AppTheme.cheapestGreen : _config.color,
                     ),
@@ -278,8 +484,8 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
                     Expanded(
                       child: Text(
                         _syncDetected
-                            ? 'Signed in cleanly on official site${_syncedCredits != null ? ' • Synced ${_syncedCredits!.round()} pts' : ''}${_syncedMembership != null ? ' • $_syncedMembership' : ''}'
-                            : 'Official website login — stays on this phone. Tap Done after OTP.',
+                            ? 'Signed in & synced!${_syncedCredits != null ? ' • ₹${_syncedCredits!.round()} pts' : ''}${_syncedMembership != null ? ' • $_syncedMembership' : ''} Returning...'
+                            : 'Sign in on ${_config.name} — PriceBite detects login automatically.',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -291,7 +497,10 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen> {
                 ),
               ),
             Expanded(
-              child: WebViewWidget(controller: _controller),
+              child: Listener(
+                onPointerDown: (_) => _lastUserTapAt = DateTime.now(),
+                child: WebViewWidget(controller: _controller),
+              ),
             ),
           ],
         ),

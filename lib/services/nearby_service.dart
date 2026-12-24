@@ -40,6 +40,11 @@ class NearbyService {
   }) =>
       LocationResolver.searchLocations(query, biasLat: biasLat, biasLng: biasLng);
 
+  static Future<LocationSearchResult?> resolveSearchResultCoordinates(
+    LocationSearchResult hit,
+  ) =>
+      LocationResolver.resolveSearchResultCoordinates(hit);
+
   static Future<({
     String restaurantQuery,
     String? locationHint,
@@ -128,4 +133,10 @@ class NearbyService {
         userLat: userLat,
         userLng: userLng,
       );
+
+  static Future<List<Restaurant>> searchPureVegNearby({
+    required double lat,
+    required double lng,
+  }) =>
+      PlatformFeedFetchers.searchPureVegNearby(lat: lat, lng: lng);
 }

@@ -70,6 +70,50 @@ class MainActivity : FlutterActivity() {
                         result.error("SHARE_ERROR", e.message, null)
                     }
                 }
+                "launchExternalUri" -> {
+                    val rawUrl = (call.argument<String>("url") ?: "").trim()
+                    if (rawUrl.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val targetIntent = if (rawUrl.startsWith("intent://")) {
+                            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                                component = null
+                                selector = null
+                            }
+                        } else {
+                            Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
+                        }
+                        if (rawUrl.startsWith("magicpin://")) {
+                            targetIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        } else {
+                            targetIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        val targetPkg = targetIntent.`package`
+                        if (targetPkg == "com.android.vending" || targetPkg == packageName) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        if (targetIntent.resolveActivity(packageManager) != null) {
+                            startActivity(targetIntent)
+                            result.success(true)
+                        } else {
+                            targetIntent.setPackage(null)
+                            if (targetIntent.resolveActivity(packageManager) != null) {
+                                startActivity(targetIntent)
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        }
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

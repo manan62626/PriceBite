@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:geolocator/geolocator.dart';
 import '../../core/http_client.dart';
+import '../google_maps_service.dart';
 
 class LocationDetails {
   final String locality;
@@ -24,6 +25,7 @@ class LocationSearchResult {
   final double lat;
   final double lng;
   final bool isAreaBoundary;
+  final String? googlePlaceId;
 
   const LocationSearchResult({
     required this.title,
@@ -32,7 +34,10 @@ class LocationSearchResult {
     required this.lat,
     required this.lng,
     this.isAreaBoundary = false,
+    this.googlePlaceId,
   });
+
+  bool get hasCoordinates => LocationResolver.isValidCoord(lat, lng);
 }
 
 /// Resolves device GPS position, reverse geocoded city/hub slugs, forward geocoding,
@@ -375,6 +380,20 @@ class LocationResolver {
     'powai': (displayName: 'Powai, Mumbai', lat: 19.1176, lng: 72.9060),
     'jubilee hills': (displayName: 'Jubilee Hills, Hyderabad', lat: 17.4326, lng: 78.4071),
     'banjara hills': (displayName: 'Banjara Hills, Hyderabad', lat: 17.4156, lng: 78.4347),
+    'sector 18 noida': (displayName: 'Sector 18, Noida', lat: 28.5708, lng: 77.3261),
+    'sector 62 noida': (displayName: 'Sector 62, Noida', lat: 28.6279, lng: 77.3649),
+    'sector 63 noida': (displayName: 'Sector 63, Noida', lat: 28.6280, lng: 77.3812),
+    'sector 104 noida': (displayName: 'Sector 104, Noida', lat: 28.5416, lng: 77.3665),
+    'sector 125 noida': (displayName: 'Sector 125, Noida', lat: 28.5450, lng: 77.3340),
+    'sector 126 noida': (displayName: 'Sector 126, Noida', lat: 28.5389, lng: 77.3396),
+    'sector 127 noida': (displayName: 'Sector 127, Noida', lat: 28.5335, lng: 77.3458),
+    'sector 132 noida': (displayName: 'Sector 132, Noida', lat: 28.5149, lng: 77.3765),
+    'sector 135 noida': (displayName: 'Sector 135, Noida', lat: 28.4979, lng: 77.4005),
+    'panipat': (displayName: 'Panipat, Haryana', lat: 29.3909, lng: 76.9635),
+    'kurukshetra': (displayName: 'Kurukshetra, Haryana', lat: 29.9695, lng: 76.8783),
+    'ladwa': (displayName: 'Ladwa, Kurukshetra', lat: 29.9930, lng: 77.0430),
+    'panchkula': (displayName: 'Panchkula, Haryana', lat: 30.6942, lng: 76.8606),
+    'mohali': (displayName: 'Mohali, Punjab', lat: 30.7046, lng: 76.7179),
   };
 
   static const Set<String> _nonLocationWords = {
@@ -390,6 +409,27 @@ class LocationResolver {
     'co', 'one', 'two', 'three', 'best', 'near', 'me', 'buzz',
   };
 
+  /// Resolves final `(lat, lng)` for a picked [LocationSearchResult] (fetching Place Details once
+  /// on tap when sourced from Google Places Autocomplete).
+  static Future<LocationSearchResult?> resolveSearchResultCoordinates(
+    LocationSearchResult hit,
+  ) async {
+    if (hit.hasCoordinates) return hit;
+    final pid = hit.googlePlaceId;
+    if (pid == null || pid.isEmpty) return null;
+    final details = await GoogleMapsService.fetchPlaceDetailsById(pid);
+    if (details == null || !isValidCoord(details.lat, details.lng)) return null;
+    return LocationSearchResult(
+      title: hit.title,
+      subtitle: details.formattedAddress ?? hit.subtitle,
+      displayName: hit.displayName,
+      lat: details.lat!,
+      lng: details.lng!,
+      isAreaBoundary: hit.isAreaBoundary,
+      googlePlaceId: pid,
+    );
+  }
+
   static Future<List<LocationSearchResult>> searchLocations(
     String query, {
     double? biasLat,
@@ -398,6 +438,7 @@ class LocationResolver {
     final clean = query.trim();
     if (clean.length < 2) return const [];
 
+    final googleHits = <LocationSearchResult>[];
     final photonHits = <LocationSearchResult>[];
     final nominatimHits = <LocationSearchResult>[];
     const areaValues = {
@@ -405,6 +446,27 @@ class LocationResolver {
       'state_district', 'village', 'borough', 'administrative', 'state',
       'locality', 'residential',
     };
+
+    Future<void> queryGoogleAutocomplete() async {
+      try {
+        final preds = await GoogleMapsService.autocompletePlaces(
+          clean,
+          biasLat: biasLat,
+          biasLng: biasLng,
+        );
+        for (final p in preds) {
+          googleHits.add(LocationSearchResult(
+            title: p.title,
+            subtitle: p.subtitle,
+            displayName: p.displayName,
+            lat: 0.0,
+            lng: 0.0,
+            isAreaBoundary: p.isAreaBoundary,
+            googlePlaceId: p.placeId,
+          ));
+        }
+      } catch (_) {}
+    }
 
     Future<void> queryPhoton() async {
       try {
@@ -530,24 +592,27 @@ class LocationResolver {
       } catch (_) {}
     }
 
-    await Future.wait([queryPhoton(), queryNominatim()]);
+    await Future.wait([queryGoogleAutocomplete(), queryPhoton(), queryNominatim()]);
 
+    final cleanLower = clean.toLowerCase();
     final combined = <LocationSearchResult>[];
-    for (final item in [...photonHits, ...nominatimHits]) {
-      final isDup = combined.any((existing) {
-        final sameName = existing.title.toLowerCase() == item.title.toLowerCase();
-        final distM = Geolocator.distanceBetween(existing.lat, existing.lng, item.lat, item.lng);
-        return (sameName && distM < 3000) || distM < 400;
-      });
-      if (!isDup) combined.add(item);
+
+    // 1. Google Places Autocomplete hits first (covers Sector 126 Noida, local hubs, colonies)
+    for (final g in googleHits) {
+      final isDup = combined.any((existing) =>
+          existing.title.toLowerCase() == g.title.toLowerCase() &&
+          existing.displayName.toLowerCase() == g.displayName.toLowerCase());
+      if (!isDup) combined.add(g);
     }
 
-    if (combined.isEmpty) {
-      final cleanLower = clean.toLowerCase();
-      for (final entry in knownPlaces.entries) {
-        if (entry.key.contains(cleanLower) || entry.value.displayName.toLowerCase().contains(cleanLower)) {
+    // 2. Known local hubs matching query (guaranteed coords if Place Details isn't called yet)
+    for (final entry in knownPlaces.entries) {
+      if (entry.key.contains(cleanLower) || entry.value.displayName.toLowerCase().contains(cleanLower)) {
+        final kTitle = entry.value.displayName.split(',').first.trim();
+        final isDup = combined.any((e) => e.title.toLowerCase() == kTitle.toLowerCase());
+        if (!isDup) {
           combined.add(LocationSearchResult(
-            title: entry.value.displayName.split(',').first.trim(),
+            title: kTitle,
             subtitle: entry.value.displayName,
             displayName: entry.value.displayName,
             lat: entry.value.lat,
@@ -556,6 +621,17 @@ class LocationResolver {
           ));
         }
       }
+    }
+
+    // 3. OpenStreetMap Photon + Nominatim hits as rich coordinate-backed supplements/fallback
+    for (final item in [...photonHits, ...nominatimHits]) {
+      final isDup = combined.any((existing) {
+        final sameName = existing.title.toLowerCase() == item.title.toLowerCase();
+        if (!existing.hasCoordinates) return sameName;
+        final distM = Geolocator.distanceBetween(existing.lat, existing.lng, item.lat, item.lng);
+        return (sameName && distM < 3000) || distM < 400;
+      });
+      if (!isDup) combined.add(item);
     }
 
     return combined.take(8).toList();
@@ -591,15 +667,16 @@ class LocationResolver {
         );
       }
       final locs = await searchLocations(lPart, biasLat: biasLat, biasLng: biasLng);
-      final areaHit = locs.cast<LocationSearchResult?>().firstWhere(
+      final rawHit = locs.cast<LocationSearchResult?>().firstWhere(
             (e) => e!.isAreaBoundary,
             orElse: () => locs.isNotEmpty ? locs.first : null,
           );
+      final areaHit = rawHit != null ? (await resolveSearchResultCoordinates(rawHit) ?? rawHit) : null;
       return (
         restaurantQuery: rPart,
         locationHint: lLower,
-        targetLat: areaHit?.lat,
-        targetLng: areaHit?.lng,
+        targetLat: areaHit != null && areaHit.hasCoordinates ? areaHit.lat : null,
+        targetLng: areaHit != null && areaHit.hasCoordinates ? areaHit.lng : null,
       );
     }
 
@@ -628,12 +705,15 @@ class LocationResolver {
         if (RegExp(r'^sector\s+\d+[a-z]?(?:\s+[a-z]+)?$', caseSensitive: false).hasMatch(suffixLower)) {
           final locs = await searchLocations(suffix, biasLat: biasLat, biasLng: biasLng);
           if (locs.isNotEmpty) {
-            return (
-              restaurantQuery: prefix,
-              locationHint: suffixLower,
-              targetLat: locs.first.lat,
-              targetLng: locs.first.lng,
-            );
+            final resolved = await resolveSearchResultCoordinates(locs.first);
+            if (resolved != null && resolved.hasCoordinates) {
+              return (
+                restaurantQuery: prefix,
+                locationHint: suffixLower,
+                targetLat: resolved.lat,
+                targetLng: resolved.lng,
+              );
+            }
           }
         }
       }
@@ -658,12 +738,15 @@ class LocationResolver {
               orElse: () => null,
             );
         if (match != null) {
-          return (
-            restaurantQuery: prefix,
-            locationHint: suffixLower,
-            targetLat: match.lat,
-            targetLng: match.lng,
-          );
+          final resolved = await resolveSearchResultCoordinates(match);
+          if (resolved != null && resolved.hasCoordinates) {
+            return (
+              restaurantQuery: prefix,
+              locationHint: suffixLower,
+              targetLat: resolved.lat,
+              targetLng: resolved.lng,
+            );
+          }
         }
       }
     }

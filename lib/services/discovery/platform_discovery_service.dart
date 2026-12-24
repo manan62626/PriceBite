@@ -342,9 +342,41 @@ class PlatformDiscoveryService {
       final offerStr = (md['offer'] ?? '').toString();
       final offerRegexPct = double.tryParse(RegExp(r'(\d+(?:\.\d+)?)\s*%').firstMatch(offerStr)?.group(1) ?? '');
 
-      final walkinPct = (payOffer != null && payOffer > 0) ? payOffer : offerRegexPct;
-      final bookingPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : walkinPct;
-      final primaryPct = walkinPct ?? bookingPct;
+      double? walkinPct = (payOffer != null && payOffer > 0) ? payOffer : 0.0;
+      double? bookingPct = (benefitOffer != null && benefitOffer > 0) ? benefitOffer : offerRegexPct;
+
+      try {
+        final pageRes = await AppHttpClient.instance.get(
+          Uri.parse(fullUrl),
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 13; SM-G998B) Chrome/124.0.0.0 Mobile Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          },
+        ).timeout(const Duration(seconds: 4));
+        if (pageRes.statusCode == 200) {
+          final html = utf8.decode(pageRes.bodyBytes, allowMalformed: true);
+          final parsed = parseOffers(Site.district, html);
+          double maxW = 0.0;
+          double maxB = 0.0;
+          var hasW = false;
+          var hasB = false;
+          for (final o in parsed.offers) {
+            if (o.mode == Mode.walkin) {
+              hasW = true;
+              if (o.percent > maxW) maxW = o.percent;
+            } else {
+              hasB = true;
+              if (o.percent > maxB) maxB = o.percent;
+            }
+          }
+          if (hasW || hasB) {
+            walkinPct = maxW;
+            bookingPct = maxB > 0 ? maxB : bookingPct;
+          }
+        }
+      } catch (_) {}
+
+      final primaryPct = (walkinPct != null && walkinPct > 0) ? walkinPct : bookingPct;
 
       final offerText = offerStr.isNotEmpty
           ? offerStr
@@ -365,6 +397,21 @@ class PlatformDiscoveryService {
     return null;
   }
 
+  /// Ensures Swiggy Dineout URLs point to a specific restaurant page rather than
+  /// a generic explore hub such as `/dineout` when the restaurant ID is known.
+  static String? sanitizeSwiggyUrl(String? rawUrl, String? id) {
+    final cleanRaw = (rawUrl ?? '').trim();
+    if (cleanRaw.contains('/restaurants/') &&
+        (cleanRaw.startsWith('http://') || cleanRaw.startsWith('https://'))) {
+      return cleanRaw;
+    }
+    final cleanId = (id ?? '').trim();
+    if (cleanId.isNotEmpty) {
+      return 'https://www.swiggy.com/restaurants/$cleanId/dineout';
+    }
+    return null;
+  }
+
   static Future<PlatformLink?> verifySwiggyLink(PlatformLink link) async {
     if (link.id == null || link.id!.isEmpty) return null;
     final url = 'https://www.swiggy.com/restaurants/${link.id}/dineout';
@@ -381,14 +428,20 @@ class PlatformDiscoveryService {
       return link;
     }
 
-    if (res.statusCode != 200) return null;
+    if (res.statusCode == 404) return null;
+    if (res.statusCode != 200) {
+      return link.fetchUrl.contains('/restaurants/') ? link : PlatformLink(Site.swiggy, url, link.id);
+    }
     final html = utf8.decode(res.bodyBytes, allowMalformed: true);
-    if (html.length < 60000 || html.contains('"errorCode":404')) return null;
+    if (html.contains('"errorCode":404')) return null;
+    if (html.length < 60000) {
+      return link.fetchUrl.contains('/restaurants/') ? link : PlatformLink(Site.swiggy, url, link.id);
+    }
 
     try {
       parseOffers(Site.swiggy, html);
     } catch (_) {
-      return null;
+      return link.fetchUrl.contains('/restaurants/') ? link : PlatformLink(Site.swiggy, url, link.id);
     }
 
     final canonical = RegExp(r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"')
@@ -396,7 +449,7 @@ class PlatformDiscoveryService {
             ?.group(1) ??
         res.request?.url.toString() ??
         url;
-    final finalUrl = canonical.contains('/dineout') ? canonical : url;
+    final finalUrl = sanitizeSwiggyUrl(canonical, link.id) ?? url;
     return PlatformLink(Site.swiggy, finalUrl, link.id);
   }
 
@@ -514,7 +567,7 @@ class PlatformDiscoveryService {
                   ?.group(1) ??
               pageRes.request?.url.toString() ??
               testUrl;
-          final finalUrl = canonical.contains('/dineout') ? canonical : testUrl;
+          final finalUrl = sanitizeSwiggyUrl(canonical, cand.id) ?? testUrl;
 
           double? distKm;
           if (parsed.lat != null && parsed.lng != null && parsed.lat!.abs() > 0.1) {
@@ -724,15 +777,24 @@ class PlatformDiscoveryService {
                       if (bw != null) {
                         final val = bw['discount']?['value'];
                         if (val is num) walkinPct = val.toDouble();
+                      } else {
+                        walkinPct = 0.0;
                       }
                       final bd = off['best_deals'];
                       if (bd is Map<String, dynamic>) {
                         final val = bd['discount']?['value'];
                         if (val is num) bookingPct = val.toDouble();
-                      } else if (bd is List && bd.isNotEmpty && bd.first is Map<String, dynamic>) {
-                        final val = bd.first['discount']?['value'];
-                        if (val is num) bookingPct = val.toDouble();
+                      } else if (bd is List) {
+                        for (final item in bd) {
+                          if (item is Map<String, dynamic>) {
+                            final val = item['discount']?['value'];
+                            if (val is num && val.toDouble() > (bookingPct ?? 0.0)) {
+                              bookingPct = val.toDouble();
+                            }
+                          }
+                        }
                       }
+                      bookingPct ??= 0.0;
                     }
                   }
                 }
@@ -746,13 +808,20 @@ class PlatformDiscoveryService {
 
           final resId = best.item['res_id']?.toString() ??
               RegExp(r'-(\d+)$').firstMatch(best.code)?.group(1);
+          final isPayEazyText = (dealOffer ?? '').toLowerCase().contains('payeazy');
+          final effectiveWalkin = verifiedPage
+              ? (walkinPct ?? 0.0)
+              : (isPayEazyText ? parsedPct : null);
+          final effectiveBooking = verifiedPage
+              ? bookingPct
+              : (!isPayEazyText ? parsedPct : null);
 
           return DiscoveredOfferInfo(
             link: PlatformLink(Site.eazydiner, fullUrl, resId),
             offerText: (dealOffer != null && dealOffer.isNotEmpty) ? dealOffer : null,
-            parsedPercent: walkinPct ?? bookingPct ?? parsedPct,
-            walkinPercent: walkinPct ?? parsedPct,
-            bookingPercent: bookingPct,
+            parsedPercent: (effectiveWalkin != null && effectiveWalkin > 0) ? effectiveWalkin : effectiveBooking,
+            walkinPercent: effectiveWalkin,
+            bookingPercent: effectiveBooking,
             title: best.item['name'] as String? ?? clean,
             lat: best.rLat,
             lng: best.rLng,
@@ -913,11 +982,24 @@ class PlatformDiscoveryService {
               if (resolvedUri.contains('/store/') || pHtml.contains('__NEXT_DATA__')) {
                 verified = true;
                 canonicalUrl = extractMagicpinCanonicalUrl(pHtml, resolvedUri, profileUrl);
-                final mpMatch = RegExp(r'"magicpayPercent":\s*(\d+)').firstMatch(pHtml) ??
-                    RegExp(r'"magicpay_percentage":\s*(\d+)').firstMatch(pHtml);
-                if (mpMatch != null) walkinPct = double.tryParse(mpMatch.group(1)!) ?? 0.0;
-                final bwMatch = RegExp(r'"bookingWidget":\s*\{.*?"value":\s*"Flat\s*(\d+)%\s*Off"').firstMatch(pHtml);
-                if (bwMatch != null) bookingPct = double.tryParse(bwMatch.group(1)!);
+                try {
+                  final parsed = parseOffers(Site.magicpin, pHtml);
+                  for (final o in parsed.offers) {
+                    if (o.mode == Mode.walkin && o.percent > walkinPct) {
+                      walkinPct = o.percent;
+                    }
+                    if (o.mode == Mode.booking && o.percent > (bookingPct ?? 0.0)) {
+                      bookingPct = o.percent;
+                    }
+                  }
+                  bookingPct ??= 0.0;
+                } catch (_) {
+                  final mpMatch = RegExp(r'"magicpayPercent":\s*(\d+)').firstMatch(pHtml) ??
+                      RegExp(r'"magicpay_percentage":\s*(\d+)').firstMatch(pHtml);
+                  if (mpMatch != null) walkinPct = double.tryParse(mpMatch.group(1)!) ?? 0.0;
+                  final bwMatch = RegExp(r'"bookingWidget":\s*\{.*?"value":\s*"Flat\s*(\d+)%\s*Off"').firstMatch(pHtml);
+                  if (bwMatch != null) bookingPct = double.tryParse(bwMatch.group(1)!);
+                }
               }
             }
           } catch (_) {}
