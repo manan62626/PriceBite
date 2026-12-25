@@ -2,7 +2,7 @@ name: pricebite
 description: "PriceBite - Dine-out price comparison app comparing District, Swiggy Dineout, EazyDiner, and Magicpin."
 publish_to: 'none'
 
-version: 1.0.8+9
+version: 1.0.9+10
 
 environment:
   sdk: ^3.13.7

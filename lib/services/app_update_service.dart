@@ -92,8 +92,8 @@ class AppUpdateService {
   static bool get isInAppUpdateSupported => !kIsWeb && Platform.isAndroid;
 
   /// Must match the `version:` in `pubspec.yaml` as fallback when platform channels are absent.
-  static const String fallbackVersionName = '1.0.8';
-  static const int fallbackVersionCode = 9;
+  static const String fallbackVersionName = '1.0.9';
+  static const int fallbackVersionCode = 10;
 
   /// Normalizes user input such as `owner/repo`, `https://github.com/owner/repo`,
   /// or a custom `https://.../version.json` URL into a canonical fetchable API URL.
@@ -597,17 +597,23 @@ class AppUpdateService {
       }
       await partFile.rename(targetPath);
 
+      if (release.sha256 == null || release.sha256!.trim().isEmpty) {
+        if (await finalFile.exists()) await finalFile.delete();
+        throw StateError('Release is missing a SHA-256 checksum — refusing unverified install');
+      }
+
       final verification = await _channel.invokeMapMethod<String, dynamic>(
         'verifyApk',
         {
           'path': targetPath,
-          if (release.sha256 != null) 'expectedSha256': release.sha256,
+          'expectedSha256': release.sha256,
+          'requireSha256': true,
         },
       );
-      if (verification != null && verification['ok'] != true) {
+      if (verification == null || verification['ok'] != true) {
         if (await finalFile.exists()) await finalFile.delete();
         throw StateError(
-          'APK verification failed: ${verification['reason'] ?? 'Unknown error'}',
+          'APK verification failed: ${verification?['reason'] ?? 'Verification unavailable'}',
         );
       }
       return targetPath;

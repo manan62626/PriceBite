@@ -11,6 +11,7 @@ import 'package:pricebite/core/linking.dart';
 import 'package:pricebite/core/models.dart';
 import 'package:pricebite/core/pricing.dart';
 import 'package:pricebite/core/state.dart';
+import 'package:pricebite/data/restaurant_repository.dart';
 import 'package:pricebite/models/connected_accounts.dart';
 import 'package:pricebite/models/dine_out_quote.dart';
 import 'package:pricebite/models/restaurant_deal.dart';
@@ -18,6 +19,8 @@ import 'package:pricebite/models/saved_dine_out_comparison.dart';
 import 'package:pricebite/screens/connected_accounts_screen.dart';
 import 'package:pricebite/screens/dine_out_history_screen.dart';
 import 'package:pricebite/screens/live_compare_screen.dart';
+import 'package:pricebite/screens/platform_webview_screen.dart';
+import 'package:pricebite/screens/saved_restaurants_screen.dart';
 import 'package:pricebite/services/account_storage_service.dart';
 import 'package:pricebite/services/app_update_service.dart';
 import 'package:pricebite/services/discovery/fallback_offers.dart';
@@ -28,6 +31,8 @@ import 'package:pricebite/services/google_maps_service.dart';
 import 'package:pricebite/services/history_storage_service.dart';
 import 'package:pricebite/services/offer_service.dart';
 import 'package:pricebite/services/platform_session_service.dart';
+import 'package:pricebite/services/restaurant_cache_service.dart';
+import 'package:pricebite/services/saved_restaurants_service.dart';
 import 'package:pricebite/widgets/background_webview_runner.dart';
 import 'package:pricebite/widgets/compare_bill_controls.dart';
 import 'package:pricebite/widgets/connected_status_strip.dart';
@@ -2195,6 +2200,83 @@ void main() {
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
+    });
+
+    test('v1.0.9: custom restaurant unknowns, District fallback fee, UPI parser & fallback version', () {
+      // Unknowns stay unknown in RestaurantRepository & Restaurant defaults
+      final custom = RestaurantRepository.createCustomRestaurant(name: 'Mystery Cafe', area: 'CP');
+      expect(custom.rating, equals(0.0));
+      expect(custom.reviewsCount, equals(0));
+      expect(custom.priceForTwo, equals(0.0));
+
+      const plain = Restaurant(
+        id: 'plain_1',
+        name: 'Plain Spot',
+        cuisine: 'Cafe',
+        area: 'CP',
+        city: 'Delhi',
+        distanceKm: 1.0,
+        rating: 0.0,
+        priceForTwo: 0.0,
+        platformOffers: {},
+      );
+      expect(plain.reviewsCount, equals(0));
+
+      // District "payNow" fallback parses fee via FeeConfig.defaultWalkinFee
+      const districtPayload = '{"allOffers":[],"bankOffers":[],"payNow":true}';
+      final escaped = jsonEncode(districtPayload);
+      final parsedDistrict = parseOffers(
+        Site.district,
+        '<script>self.__next_f.push([1,$escaped])</script>',
+      );
+      final walkinFallback = parsedDistrict.offers.where((o) => o.mode == Mode.walkin).single;
+      expect(walkinFallback.fee, equals(FeeConfig.defaultWalkinFee(Site.district)));
+
+      // UPI confirmation detail extraction
+      final upi = PlatformWebViewScreen.parseUpiDetails(
+        Uri.parse('upi://pay?pa=merchant@okaxis&pn=Castle%20BBQ&am=994.00&tn=Dining%20Bill'),
+      );
+      expect(upi.payeeVpa, equals('merchant@okaxis'));
+      expect(upi.payeeName, equals('Castle BBQ'));
+      expect(upi.amount, equals('994.00'));
+      expect(upi.note, equals('Dining Bill'));
+
+      // Updater fallback version matches pubspec.yaml 1.0.9+10
+      expect(AppUpdateService.fallbackVersionName, equals('1.0.9'));
+      expect(AppUpdateService.fallbackVersionCode, equals(10));
+    });
+
+    testWidgets('v1.0.9: SavedRestaurantsScreen refreshes rating, reviewsCount, and priceForTwo from cache', (tester) async {
+      final stale = const Restaurant(
+        id: 'saved_sync_1',
+        name: 'Refresh Bistro',
+        cuisine: 'Cafe',
+        area: 'CP',
+        city: 'New Delhi',
+        distanceKm: 1.2,
+        rating: 3.9,
+        reviewsCount: 50,
+        priceForTwo: 900.0,
+        platformOffers: {},
+      );
+      final fresh = stale.copyWith(
+        rating: 4.6,
+        reviewsCount: 840,
+        priceForTwo: 1450.0,
+      );
+      await SavedRestaurantsService.toggleSaved(stale);
+      await RestaurantCacheService.saveCache('Connaught Place', [fresh]);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: SavedRestaurantsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Refresh Bistro'), findsOneWidget);
+      expect(find.textContaining('4.6'), findsOneWidget);
+      expect(find.textContaining('1450'), findsOneWidget);
     });
   });
 }

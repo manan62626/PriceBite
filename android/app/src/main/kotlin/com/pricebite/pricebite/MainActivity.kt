@@ -151,6 +151,7 @@ class MainActivity : FlutterActivity() {
                     "verifyApk" -> {
                         val path = call.argument<String>("path")
                         val expectedSha256 = call.argument<String>("expectedSha256")?.trim()?.lowercase()
+                        val requireSha256 = call.argument<Boolean>("requireSha256") ?: false
                         if (path.isNullOrBlank()) {
                             result.success(mapOf("ok" to false, "reason" to "APK path is empty"))
                             return@setMethodCallHandler
@@ -158,6 +159,10 @@ class MainActivity : FlutterActivity() {
                         val file = File(path)
                         if (!file.exists()) {
                             result.success(mapOf("ok" to false, "reason" to "Downloaded APK not found"))
+                            return@setMethodCallHandler
+                        }
+                        if (requireSha256 && expectedSha256.isNullOrEmpty()) {
+                            result.success(mapOf("ok" to false, "reason" to "Expected SHA-256 checksum is missing"))
                             return@setMethodCallHandler
                         }
                         try {
@@ -205,7 +210,8 @@ class MainActivity : FlutterActivity() {
                                 @Suppress("DEPRECATION")
                                 archiveInfo.signatures?.map { it.toCharsString() }?.toSet() ?: emptySet()
                             }
-                            if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() &&
+                            if (archiveSigs.isEmpty() ||
+                                installedSigs.isEmpty() ||
                                 installedSigs.intersect(archiveSigs).isEmpty()
                             ) {
                                 result.success(mapOf("ok" to false, "reason" to "APK signing certificate does not match installed app"))

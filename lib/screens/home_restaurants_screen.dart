@@ -43,9 +43,13 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
   String _currentLocation = 'Detecting location...';
   bool _isDetectingLocation = true;
   bool _locationFailed = false;
+  bool _refreshFailed = false;
+  bool _showingCachedRestaurants = false;
+  DateTime? _restaurantsUpdatedAt;
   bool _isCustomLocation = false;
   double? _userLat;
   double? _userLng;
+  int _locationLoadSeq = 0;
 
   Timer? _searchDebounce;
   int _searchSeq = 0;
@@ -141,6 +145,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       if (cache != null && mounted) {
         setState(() {
           _allRestaurants = cache.restaurants;
+          _restaurantsUpdatedAt = cache.cachedAt;
+          _showingCachedRestaurants = true;
           _isLoading = false;
           _isDetectingLocation = false;
         });
@@ -168,6 +174,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       setState(() {
         _currentLocation = cache.location;
         _allRestaurants = cache.restaurants;
+        _restaurantsUpdatedAt = cache.cachedAt;
+        _showingCachedRestaurants = true;
         if (lastPos != null) {
           _userLat = lastPos.latitude;
           _userLng = lastPos.longitude;
@@ -187,10 +195,12 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     double lng, {
     String? displayNameOverride,
   }) async {
+    final seq = ++_locationLoadSeq;
     if (mounted) {
       setState(() {
         _isDetectingLocation = true;
         _locationFailed = false;
+        _refreshFailed = false;
       });
     }
     try {
@@ -198,30 +208,33 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           ? displayNameOverride.trim()
           : (await NearbyService.getAreaDetails(lat, lng)).displayName;
       final places = await NearbyService.fetchNearbyRestaurants(lat: lat, lng: lng);
+      if (!mounted || seq != _locationLoadSeq) return;
 
-      if (mounted) {
-        setState(() {
-          _userLat = lat;
-          _userLng = lng;
-          _currentLocation = resolvedDisplay;
-          _allRestaurants = places;
-          _isLoading = false;
-          _isDetectingLocation = false;
-          _locationFailed = false;
-        });
-        _applyFilters();
-        await RestaurantCacheService.saveCache(
-          resolvedDisplay,
-          places,
-          lat: lat,
-          lng: lng,
-        );
-        unawaited(_scheduleHomeMediaEnrichment(places, updateNearbyCache: true));
-      }
+      setState(() {
+        _userLat = lat;
+        _userLng = lng;
+        _currentLocation = resolvedDisplay;
+        _allRestaurants = places;
+        _restaurantsUpdatedAt = DateTime.now();
+        _showingCachedRestaurants = false;
+        _refreshFailed = false;
+        _isLoading = false;
+        _isDetectingLocation = false;
+        _locationFailed = false;
+      });
+      _applyFilters();
+      await RestaurantCacheService.saveCache(
+        resolvedDisplay,
+        places,
+        lat: lat,
+        lng: lng,
+      );
+      unawaited(_scheduleHomeMediaEnrichment(places, updateNearbyCache: true));
     } catch (_) {
-      if (mounted) {
+      if (mounted && seq == _locationLoadSeq) {
         setState(() {
           _isDetectingLocation = false;
+          _refreshFailed = true;
           if (_allRestaurants.isEmpty) _locationFailed = true;
         });
       }
@@ -271,6 +284,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     );
     if (!mounted) return;
     setState(() {
+      _locationLoadSeq++;
       _isCustomLocation = true;
       _userLat = resolved.lat;
       _userLng = resolved.lng;
@@ -280,6 +294,9 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       _liveSearchResults = [];
       _activeLiveSearchQuery = '';
       _pureVegLoadedCoordsKey = null;
+      _restaurantsUpdatedAt = null;
+      _showingCachedRestaurants = false;
+      _refreshFailed = false;
       _isDetectingLocation = true;
       _locationFailed = false;
       _isLoading = false;
@@ -298,12 +315,16 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
     await RestaurantCacheService.clearSelectedLocation();
     if (!mounted) return;
     setState(() {
+      _locationLoadSeq++;
       _isCustomLocation = false;
       _currentLocation = 'Detecting location...';
       _allRestaurants = [];
       _filteredRestaurants = [];
       _liveSearchResults = [];
       _activeLiveSearchQuery = '';
+      _restaurantsUpdatedAt = null;
+      _showingCachedRestaurants = false;
+      _refreshFailed = false;
       _isDetectingLocation = true;
       _locationFailed = false;
     });
@@ -336,21 +357,24 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
 
   Future<void> _detectLocationAndRestaurants({bool forceFresh = false}) async {
     if (_isCustomLocation && !forceFresh) return;
+    final seq = ++_locationLoadSeq;
     if (_allRestaurants.isEmpty) {
       setState(() {
         _isDetectingLocation = true;
         _locationFailed = false;
+        _refreshFailed = false;
       });
     } else {
       setState(() {
         _isDetectingLocation = true;
+        _refreshFailed = false;
       });
     }
 
     try {
       final pos = await NearbyService.getCurrentPosition(forceFresh: forceFresh);
       if (pos != null) {
-        if (_isCustomLocation) return; // User switched to custom location while GPS resolved
+        if (!mounted || seq != _locationLoadSeq || _isCustomLocation) return;
         _userLat = pos.latitude;
         _userLng = pos.longitude;
         final areaDetails = await NearbyService.getAreaDetails(pos.latitude, pos.longitude);
@@ -359,10 +383,13 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
           lng: pos.longitude,
         );
 
-        if (mounted && !_isCustomLocation) {
+        if (mounted && seq == _locationLoadSeq && !_isCustomLocation) {
           setState(() {
             _currentLocation = areaDetails.displayName;
             _allRestaurants = places;
+            _restaurantsUpdatedAt = DateTime.now();
+            _showingCachedRestaurants = false;
+            _refreshFailed = false;
             _isLoading = false;
             _isDetectingLocation = false;
             _locationFailed = false;
@@ -380,8 +407,9 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       }
     } catch (_) {}
 
-    if (mounted) {
+    if (mounted && seq == _locationLoadSeq) {
       setState(() {
+        _refreshFailed = true;
         if (_allRestaurants.isEmpty) {
           _currentLocation = 'Location unavailable';
           _locationFailed = true;
@@ -1100,13 +1128,33 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
               ),
             ),
             Text(
-              _isCustomLocation
-                  ? 'Selected location • Tap above to change'
-                  : 'Tap location to change • Comparing 4 platforms',
+              () {
+                String? ageLabel;
+                if (_restaurantsUpdatedAt != null) {
+                  final dt = _restaurantsUpdatedAt!;
+                  final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+                  final min = dt.minute.toString().padLeft(2, '0');
+                  final ampm = dt.hour < 12 ? 'AM' : 'PM';
+                  ageLabel = '$hour12:$min $ampm';
+                }
+                if (_refreshFailed && _allRestaurants.isNotEmpty) {
+                  return 'Refresh failed • showing saved list${ageLabel != null ? ' ($ageLabel)' : ''}';
+                }
+                if (_showingCachedRestaurants && ageLabel != null) {
+                  return 'Cached $ageLabel • refreshing offers...';
+                }
+                return _isCustomLocation
+                    ? 'Selected location • Tap above to change'
+                    : 'Tap location to change • Comparing 4 platforms';
+              }(),
               style: TextStyle(
                 fontSize: 11,
-                color: isDark ? Colors.white60 : Colors.black54,
+                color: _refreshFailed && _allRestaurants.isNotEmpty
+                    ? (isDark ? Colors.amber.shade300 : Colors.orange.shade800)
+                    : (isDark ? Colors.white60 : Colors.black54),
               ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

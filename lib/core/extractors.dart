@@ -437,12 +437,12 @@ PageOffers _district(String html, DateTime targetDate) {
     ));
   }
   if (offers.every((o) => o.mode != Mode.walkin) && s.contains('"payNow"')) {
-    offers.add(const Offer(
+    offers.add(Offer(
       site: Site.district,
       mode: Mode.walkin,
       title: 'District Pay Bill (0% instant off)',
       percent: 0,
-      fee: 29,
+      fee: FeeConfig.defaultWalkinFee(Site.district),
       note: 'Pay bill via District (Earn District Credits & bank offers)',
     ));
   }

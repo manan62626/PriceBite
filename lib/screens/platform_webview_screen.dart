@@ -28,6 +28,21 @@ class PlatformWebViewScreen extends StatefulWidget {
     this.billAmount,
   });
 
+  /// Parses payee and amount fields from a `upi://pay?...` URI for in-app confirmation.
+  static ({String? payeeVpa, String? payeeName, String? amount, String? note}) parseUpiDetails(Uri uri) {
+    final q = uri.queryParameters;
+    final pa = q['pa']?.trim();
+    final pn = q['pn']?.trim();
+    final am = q['am']?.trim();
+    final tn = q['tn']?.trim();
+    return (
+      payeeVpa: (pa != null && pa.isNotEmpty) ? pa : null,
+      payeeName: (pn != null && pn.isNotEmpty) ? pn : null,
+      amount: (am != null && am.isNotEmpty) ? am : null,
+      note: (tn != null && tn.isNotEmpty) ? tn : null,
+    );
+  }
+
   @override
   State<PlatformWebViewScreen> createState() => _PlatformWebViewScreenState();
 }
@@ -173,6 +188,10 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
             final parsed = Uri.tryParse(url);
             if (parsed != null) {
               if (PlatformSessionService.isPaymentOrDialerUri(parsed)) {
+                if (parsed.scheme.toLowerCase() == 'upi') {
+                  unawaited(_promptAndLaunchUpi(parsed, url));
+                  return NavigationDecision.prevent;
+                }
                 _launchedExternalPayment = true;
                 await _launchExternalScheme(url);
                 return NavigationDecision.prevent;
@@ -180,15 +199,9 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
               if (widget.mode != PlatformWebMode.connect) {
                 final userAppUrl = PlatformSessionService.resolveUserTriggeredAppUrl(parsed);
                 if (userAppUrl != null) {
-                  final parsedApp = Uri.tryParse(userAppUrl);
                   final recentTap = _lastUserTapAt != null &&
                       DateTime.now().difference(_lastUserTapAt!).inSeconds <= 10;
-                  final isExplicitCheckoutHandoff =
-                      (parsedApp?.scheme.toLowerCase() == 'magicpin') ||
-                      (parsed.host.contains('magicpin.in') &&
-                          parsed.path.replaceAll(RegExp(r'/+$'), '') == '/app') ||
-                      (parsedApp?.scheme.toLowerCase() == 'swiggydiners');
-                  if (recentTap || isExplicitCheckoutHandoff) {
+                  if (recentTap) {
                     _launchedExternalPayment = true;
                     await _launchExternalScheme(userAppUrl, rawOriginal: url);
                     return NavigationDecision.prevent;
@@ -244,6 +257,70 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
   }
 
   static const MethodChannel _nativeChannel = MethodChannel('com.pricebite/share_receiver');
+
+  Future<void> _promptAndLaunchUpi(Uri uri, String rawUrl) async {
+    final approved = await _confirmUpiLaunch(uri);
+    if (!approved || !mounted) return;
+    _launchedExternalPayment = true;
+    await _launchExternalScheme(rawUrl);
+  }
+
+  Future<bool> _confirmUpiLaunch(Uri uri) async {
+    if (!mounted) return false;
+    final info = PlatformWebViewScreen.parseUpiDetails(uri);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cancelColor = isDark ? const Color(0xFF4ADE80) : const Color(0xFF0D8F4F);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm UPI Payment'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${_config.name} wants to open your UPI app with these details:',
+              style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            if (info.payeeName != null)
+              Text('Payee: ${info.payeeName}', style: const TextStyle(fontWeight: FontWeight.w700)),
+            if (info.payeeVpa != null)
+              Text('UPI ID: ${info.payeeVpa}', style: const TextStyle(fontSize: 13)),
+            if (info.amount != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Amount: ₹${info.amount}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+            if (info.note != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Note: ${info.note}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            style: TextButton.styleFrom(foregroundColor: cancelColor),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF0D8F4F),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Open UPI App'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
 
   Future<void> _launchExternalScheme(String rawUrl, {String? rawOriginal}) async {
     final trimmed = rawUrl.trim();

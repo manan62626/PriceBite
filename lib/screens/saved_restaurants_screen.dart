@@ -52,6 +52,9 @@ class _SavedRestaurantsScreenState extends State<SavedRestaurantsScreen> {
           return saved.copyWith(
             isOpenNow: hit.isOpenNow ?? saved.isOpenNow,
             distanceKm: hit.distanceKm > 0 ? hit.distanceKm : saved.distanceKm,
+            rating: hit.rating > 0 ? hit.rating : saved.rating,
+            reviewsCount: hit.reviewsCount > 0 ? hit.reviewsCount : saved.reviewsCount,
+            priceForTwo: hit.priceForTwo > 0 ? hit.priceForTwo : saved.priceForTwo,
             platformOffers: hit.platformOffers.isNotEmpty ? hit.platformOffers : saved.platformOffers,
             imageUrl: (saved.imageUrl == null || saved.imageUrl!.isEmpty) ? hit.imageUrl : saved.imageUrl,
             galleryImages: saved.galleryImages.isNotEmpty ? saved.galleryImages : hit.galleryImages,

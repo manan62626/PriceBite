@@ -218,7 +218,7 @@ class Restaurant {
     this.lng,
     this.hasVerifiedCoords = false,
     required this.rating,
-    this.reviewsCount = 1200,
+    this.reviewsCount = 0,
     required this.priceForTwo,
     this.iconEmoji = '🍽️',
     this.isTrending = false,
