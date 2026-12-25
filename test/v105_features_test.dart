@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pricebite/core/extractors.dart';
 import 'package:pricebite/core/http_client.dart';
+import 'package:pricebite/core/linking.dart';
 import 'package:pricebite/core/models.dart';
 import 'package:pricebite/core/pricing.dart';
 import 'package:pricebite/core/state.dart';
@@ -22,6 +23,7 @@ import 'package:pricebite/services/google_maps_service.dart';
 import 'package:pricebite/services/history_storage_service.dart';
 import 'package:pricebite/services/offer_service.dart';
 import 'package:pricebite/services/platform_session_service.dart';
+import 'package:pricebite/widgets/background_webview_runner.dart';
 import 'package:pricebite/widgets/compare_bill_controls.dart';
 import 'package:pricebite/widgets/connected_status_strip.dart';
 import 'package:pricebite/widgets/nearby_map_view.dart';
@@ -1602,6 +1604,7 @@ void main() {
       expect(navJs, contains('#tr-mealtime-section [role="button"]'));
       expect(navJs, contains('[data-role="button"]'));
       expect(navJs, contains('pointerdown'));
+      expect(navJs, contains('__pbDistGuestPicked'));
       expect(navJs, isNot(contains('location.assign')));
       expect(navJs, contains('0?'));
 
@@ -1808,6 +1811,91 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Walkin Bistro'), findsOneWidget);
       expect(find.text('Prebook Lounge'), findsNothing);
+    });
+
+    test('Verifier signature ignores bill in Pre-book, respects retryNonce, and OfferService prunes stale cache', () async {
+      final bkSig1 = BackgroundVenueWebVerifier.buildSignature(
+        url: 'https://www.district.in/dining/ncr/test',
+        isBooking: true,
+        hasSwiggyOne: false,
+        billAmount: 1500,
+        dateIso: '2026-12-26',
+        guests: 2,
+        bookingSlot: BookingSlot.lunch,
+      );
+      final bkSig2 = BackgroundVenueWebVerifier.buildSignature(
+        url: 'https://www.district.in/dining/ncr/test',
+        isBooking: true,
+        hasSwiggyOne: false,
+        billAmount: 3500,
+        dateIso: '2026-12-26',
+        guests: 2,
+        bookingSlot: BookingSlot.lunch,
+      );
+      final bkSigRetry = BackgroundVenueWebVerifier.buildSignature(
+        url: 'https://www.district.in/dining/ncr/test',
+        isBooking: true,
+        hasSwiggyOne: false,
+        billAmount: 3500,
+        dateIso: '2026-12-26',
+        guests: 2,
+        bookingSlot: BookingSlot.lunch,
+        retryNonce: 1,
+      );
+      final wiSig1 = BackgroundVenueWebVerifier.buildSignature(
+        url: 'https://www.eazydiner.com/payeazy-payment/ncr/test',
+        isBooking: false,
+        hasSwiggyOne: false,
+        billAmount: 1500,
+        dateIso: '2026-12-26',
+        guests: 2,
+        bookingSlot: BookingSlot.lunch,
+      );
+      final wiSig2 = BackgroundVenueWebVerifier.buildSignature(
+        url: 'https://www.eazydiner.com/payeazy-payment/ncr/test',
+        isBooking: false,
+        hasSwiggyOne: false,
+        billAmount: 3500,
+        dateIso: '2026-12-26',
+        guests: 2,
+        bookingSlot: BookingSlot.lunch,
+      );
+      expect(bkSig1, equals(bkSig2));
+      expect(bkSigRetry, isNot(equals(bkSig2)));
+      expect(wiSig1, isNot(equals(wiSig2)));
+
+      final svc = OfferService();
+      await svc.saveLinks('r_old', const [
+        PlatformLink(Site.magicpin, 'https://magicpin.in/profilemerchant?userId=1', '1'),
+      ]);
+      await svc.saveLinks('r_new', const [
+        PlatformLink(Site.magicpin, 'https://magicpin.in/profilemerchant?userId=2', '2'),
+      ]);
+      await svc.saveLinks('r_newest', const [
+        PlatformLink(Site.magicpin, 'https://magicpin.in/profilemerchant?userId=3', '3'),
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      final oldNow = DateTime.now();
+      await prefs.setString(
+        'platform_cache_index_v1',
+        jsonEncode({
+          'r_old': oldNow.subtract(const Duration(days: 45)).millisecondsSinceEpoch,
+          'r_new': oldNow.subtract(const Duration(days: 1)).millisecondsSinceEpoch,
+          'r_newest': oldNow.millisecondsSinceEpoch,
+        }),
+      );
+      final pruned = await OfferService.pruneStalePlatformEntries(maxEntries: 2, now: oldNow);
+      expect(pruned, equals(1));
+      expect(prefs.containsKey('platform_links_v4_r_old'), isFalse);
+      expect(prefs.containsKey('platform_links_v4_r_newest'), isTrue);
+
+      final bundle = await svc.getRankedQuotesBundle(
+        restaurantId: 'r_newest',
+        bill: 1500,
+        mode: Mode.walkin,
+      );
+      expect(bundle.links.single.id, equals('3'));
+      expect(bundle.quotes, isNotEmpty);
     });
   });
 }

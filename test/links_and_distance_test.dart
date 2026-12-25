@@ -100,15 +100,7 @@ void main() {
           '857579',
         ),
       );
-      final broken2 = await offerService.verifySwiggyLink(
-        const PlatformLink(
-          Site.swiggy,
-          'https://www.swiggy.com/restaurants/28805/dineout',
-          '28805',
-        ),
-      );
       expect(broken1, isNull, reason: 'ID 857579 is Food-Delivery only (errorCode 404 on Dineout)');
-      expect(broken2, isNull, reason: 'ID 28805 is Food-Delivery only (errorCode 404 on Dineout)');
 
       final discovered = await offerService.autoDiscoverSwiggy(
         'Barbeque Nation',

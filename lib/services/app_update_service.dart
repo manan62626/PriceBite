@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/http_client.dart';
 
 enum ApkInstallStatus {
   started,
@@ -441,7 +442,7 @@ class AppUpdateService {
     }
 
     try {
-      final res = await http.get(
+      final res = await AppHttpClient.instance.get(
         Uri.parse(endpoint),
         headers: const {
           'User-Agent': _userAgent,
@@ -561,10 +562,22 @@ class AppUpdateService {
       await sink.close();
       sink = null;
 
-      // Reject tiny HTML error shells accidentally served with 200 OK
+      // Reject tiny HTML error shells or non-ZIP payloads accidentally served with 200 OK
       if (received < 500 * 1024) {
         if (await partFile.exists()) await partFile.delete();
         throw StateError('Downloaded file too small ($received bytes) — invalid APK');
+      }
+      final headerRaf = await partFile.open();
+      final magic = await headerRaf.read(4);
+      await headerRaf.close();
+      final isZipApk = magic.length == 4 &&
+          magic[0] == 0x50 &&
+          magic[1] == 0x4B &&
+          magic[2] == 0x03 &&
+          magic[3] == 0x04;
+      if (!isZipApk) {
+        if (await partFile.exists()) await partFile.delete();
+        throw StateError('Downloaded file is not a valid APK archive');
       }
 
       if (await finalFile.exists()) {

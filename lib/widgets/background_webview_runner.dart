@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../core/logger.dart';
 import '../core/models.dart';
 import '../services/account_storage_service.dart';
 import '../services/platform_session_service.dart';
@@ -154,6 +155,7 @@ class BackgroundVenueWebVerifier extends StatefulWidget {
   final DateTime? targetDate;
   final int guests;
   final BookingSlot bookingSlot;
+  final Map<String, int> retryNonces;
   final void Function(String platformKey, WebVenueLiveState state) onVenueVerified;
   final ValueChanged<String>? onVenueTimedOut;
 
@@ -166,9 +168,27 @@ class BackgroundVenueWebVerifier extends StatefulWidget {
     this.targetDate,
     this.guests = 2,
     this.bookingSlot = BookingSlot.all,
+    this.retryNonces = const {},
     required this.onVenueVerified,
     this.onVenueTimedOut,
   });
+
+  /// Builds a deduplication signature for background WebView verification.
+  /// Excludes [billAmount] in Pre-book mode so editing the bill never reloads booking pages.
+  @visibleForTesting
+  static String buildSignature({
+    required String url,
+    required bool isBooking,
+    required bool hasSwiggyOne,
+    required double billAmount,
+    required String dateIso,
+    required int guests,
+    required BookingSlot bookingSlot,
+    int retryNonce = 0,
+  }) {
+    final billKey = isBooking ? 'bk' : '${billAmount.round()}';
+    return '$url|$isBooking|$hasSwiggyOne|$billKey|$dateIso|$guests|${bookingSlot.name}|$retryNonce';
+  }
 
   @override
   State<BackgroundVenueWebVerifier> createState() => _BackgroundVenueWebVerifierState();
@@ -201,9 +221,10 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
     if (oldWidget.platformUrls.toString() != widget.platformUrls.toString() ||
         oldWidget.isBooking != widget.isBooking ||
         oldWidget.hasSwiggyOne != widget.hasSwiggyOne ||
-        oldWidget.billAmount.round() != widget.billAmount.round() ||
+        (!widget.isBooking && oldWidget.billAmount.round() != widget.billAmount.round()) ||
         oldWidget.guests != widget.guests ||
         oldWidget.bookingSlot != widget.bookingSlot ||
+        oldWidget.retryNonces.toString() != widget.retryNonces.toString() ||
         oldWidget.targetDate?.year != widget.targetDate?.year ||
         oldWidget.targetDate?.month != widget.targetDate?.month ||
         oldWidget.targetDate?.day != widget.targetDate?.day) {
@@ -241,7 +262,9 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
         if (prefillJs.isNotEmpty) {
           try {
             await ctrl.runJavaScript(prefillJs);
-          } catch (_) {}
+          } catch (e) {
+            appLog('WebVerifier', 'bill prefill JS failed ($key)', e);
+          }
           await Future.delayed(const Duration(milliseconds: 900));
         }
       } else if (widget.isBooking && attempt <= 7 && key == 'district') {
@@ -254,7 +277,9 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
               targetSlot: widget.bookingSlot.name,
             ),
           );
-        } catch (_) {}
+        } catch (e) {
+          appLog('WebVerifier', 'booking navigate JS failed ($key)', e);
+        }
         await Future.delayed(const Duration(milliseconds: 700));
       }
 
@@ -275,7 +300,8 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
           ),
         );
         state = PlatformSessionService.parseVenueInspectionResult(key, raw);
-      } catch (_) {
+      } catch (e) {
+        appLog('WebVerifier', 'venue inspect JS failed ($key)', e);
         state = null;
       }
       if (_disposed || !mounted || _activeSignatures[key] != sig) return;
@@ -348,7 +374,16 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
       final key = PlatformSessionService.normalizeKey(entry.key);
       final url = entry.value.trim();
       if (!url.startsWith('http://') && !url.startsWith('https://')) continue;
-      final sig = '$url|${widget.isBooking}|${widget.hasSwiggyOne}|${widget.billAmount.round()}|$_dateIso|${widget.guests}|${widget.bookingSlot.name}';
+      final sig = BackgroundVenueWebVerifier.buildSignature(
+        url: url,
+        isBooking: widget.isBooking,
+        hasSwiggyOne: widget.hasSwiggyOne,
+        billAmount: widget.billAmount,
+        dateIso: _dateIso,
+        guests: widget.guests,
+        bookingSlot: widget.bookingSlot,
+        retryNonce: widget.retryNonces[key] ?? 0,
+      );
       if (_activeSignatures[key] == sig &&
           (_controllers.containsKey(key) || _completedKeys.contains(key))) {
         continue;

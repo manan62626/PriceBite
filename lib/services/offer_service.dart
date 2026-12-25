@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/fetcher.dart';
 import '../core/linking.dart';
+import '../core/logger.dart';
 import '../core/models.dart';
 import '../core/pricing.dart';
 import '../core/state.dart';
@@ -18,6 +19,10 @@ class OfferService {
   static const _settingsKey = 'user_settings_v1';
   static const _walletKey = 'wallet_v1';
   static const _customOffersKey = 'custom_restaurant_offers_v2';
+  static const _cacheIndexKey = 'platform_cache_index_v1';
+  static const int maxCachedRestaurants = 250;
+  static const Duration maxCacheAge = Duration(days: 30);
+  static bool _prunedThisSession = false;
 
   static double haversineKm(double lat1, double lng1, double lat2, double lng2) =>
       PlatformDiscoveryService.haversineKm(lat1, lng1, lat2, lng2);
@@ -116,11 +121,91 @@ class OfferService {
     }
   }
 
+  Future<void> _touchCacheIndex(SharedPreferences prefs, String restaurantId) async {
+    try {
+      final raw = prefs.getString(_cacheIndexKey);
+      final Map<String, int> idx = {};
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        decoded.forEach((k, v) {
+          if (v is num) idx[k] = v.toInt();
+        });
+      }
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      idx[restaurantId] = nowMs;
+      if (!_prunedThisSession || idx.length > maxCachedRestaurants + 25) {
+        _prunedThisSession = true;
+        final cutoffMs = nowMs - maxCacheAge.inMilliseconds;
+        final toRemove = <String>{
+          for (final e in idx.entries)
+            if (e.value < cutoffMs) e.key,
+        };
+        if (idx.length - toRemove.length > maxCachedRestaurants) {
+          final sorted = idx.entries
+              .where((e) => !toRemove.contains(e.key))
+              .toList()
+            ..sort((a, b) => a.value.compareTo(b.value));
+          final excess = sorted.length - maxCachedRestaurants;
+          for (final old in sorted.take(excess)) {
+            toRemove.add(old.key);
+          }
+        }
+        for (final id in toRemove) {
+          idx.remove(id);
+          await prefs.remove('${_linksKey}_$id');
+          await prefs.remove('${_customOffersKey}_$id');
+        }
+      }
+      await prefs.setString(_cacheIndexKey, jsonEncode(idx));
+    } catch (e) {
+      appLog('OfferService', 'Cache index prune failed', e);
+    }
+  }
+
+  /// Explicitly prunes cached per-restaurant link/offer prefs beyond [maxEntries] or [maxAge].
+  static Future<int> pruneStalePlatformEntries({
+    int maxEntries = maxCachedRestaurants,
+    Duration maxAge = maxCacheAge,
+    DateTime? now,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_cacheIndexKey);
+    if (raw == null || raw.isEmpty) return 0;
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final idx = <String, int>{};
+    decoded.forEach((k, v) {
+      if (v is num) idx[k] = v.toInt();
+    });
+    final cutoffMs = (now ?? DateTime.now()).millisecondsSinceEpoch - maxAge.inMilliseconds;
+    final toRemove = <String>{
+      for (final e in idx.entries)
+        if (e.value < cutoffMs) e.key,
+    };
+    if (idx.length - toRemove.length > maxEntries) {
+      final sorted = idx.entries
+          .where((e) => !toRemove.contains(e.key))
+          .toList()
+        ..sort((a, b) => a.value.compareTo(b.value));
+      for (final old in sorted.take(sorted.length - maxEntries)) {
+        toRemove.add(old.key);
+      }
+    }
+    for (final id in toRemove) {
+      idx.remove(id);
+      await prefs.remove('${_linksKey}_$id');
+      await prefs.remove('${_customOffersKey}_$id');
+    }
+    await prefs.setString(_cacheIndexKey, jsonEncode(idx));
+    return toRemove.length;
+  }
+
   Future<void> saveCustomDiscount(String restaurantId, Site site, double percent) async {
     final prefs = await SharedPreferences.getInstance();
     final current = await loadCustomDiscounts(restaurantId);
+    if (current[site.name] == percent) return;
     current[site.name] = percent;
     await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+    await _touchCacheIndex(prefs, restaurantId);
   }
 
   Future<void> saveCustomPlatformOffers(
@@ -131,14 +216,21 @@ class OfferService {
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final current = await loadCustomDiscounts(restaurantId);
+    var changed = false;
     if (walkin != null) {
-      current['${site.name}_walkin'] = walkin;
-      current[site.name] = walkin;
+      if (current['${site.name}_walkin'] != walkin || current[site.name] != walkin) {
+        current['${site.name}_walkin'] = walkin;
+        current[site.name] = walkin;
+        changed = true;
+      }
     }
-    if (booking != null) {
+    if (booking != null && current['${site.name}_booking'] != booking) {
       current['${site.name}_booking'] = booking;
+      changed = true;
     }
+    if (!changed) return;
     await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+    await _touchCacheIndex(prefs, restaurantId);
   }
 
   Future<List<PlatformLink>> loadLinks(String restaurantId) async {
@@ -165,10 +257,11 @@ class OfferService {
 
   Future<void> saveLinks(String restaurantId, List<PlatformLink> links) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      '${_linksKey}_$restaurantId',
-      jsonEncode(links.map((l) => l.toJson()).toList()),
-    );
+    final encoded = jsonEncode(links.map((l) => l.toJson()).toList());
+    final key = '${_linksKey}_$restaurantId';
+    if (prefs.getString(key) == encoded) return;
+    await prefs.setString(key, encoded);
+    await _touchCacheIndex(prefs, restaurantId);
   }
 
   Future<PlatformLink?> addLinkFromText(String restaurantId, String text) async {
@@ -311,9 +404,15 @@ class OfferService {
         customOfferTitle: customOfferTitle,
       );
 
-  /// Get ranked quotes for a restaurant given a bill amount, optional excluded amount,
-  /// split count, and optional session-only card override (without mutating persisted settings).
-  Future<List<QuoteResult>> getRankedQuotes({
+  /// Returns ranked quotes together with the already-loaded settings, wallet, links,
+  /// and custom discounts so callers avoid redundant SharedPreferences reads.
+  Future<({
+    List<QuoteResult> quotes,
+    Settings settings,
+    Wallet wallet,
+    List<PlatformLink> links,
+    Map<String, double> customDiscounts,
+  })> getRankedQuotesBundle({
     required String restaurantId,
     required double bill,
     double notEligible = 0.0,
@@ -612,6 +711,53 @@ class OfferService {
       return 0;
     });
 
-    return results;
+    return (
+      quotes: results,
+      settings: settings,
+      wallet: wallet,
+      links: links,
+      customDiscounts: customDiscounts,
+    );
+  }
+
+  /// Get ranked quotes for a restaurant given a bill amount, optional excluded amount,
+  /// split count, and optional session-only card override (without mutating persisted settings).
+  Future<List<QuoteResult>> getRankedQuotes({
+    required String restaurantId,
+    required double bill,
+    double notEligible = 0.0,
+    int splitCount = 1,
+    int guests = 1,
+    required Mode mode,
+    bool forceRefresh = false,
+    String? restaurantName,
+    double? lat,
+    double? lng,
+    String? locationHint,
+    bool hasExactBranchCoords = false,
+    List<String>? overrideCards,
+    PaymentMethodMode? paymentMode,
+    BookingSlot bookingSlot = BookingSlot.all,
+    DateTime? targetDate,
+  }) async {
+    final bundle = await getRankedQuotesBundle(
+      restaurantId: restaurantId,
+      bill: bill,
+      notEligible: notEligible,
+      splitCount: splitCount,
+      guests: guests,
+      mode: mode,
+      forceRefresh: forceRefresh,
+      restaurantName: restaurantName,
+      lat: lat,
+      lng: lng,
+      locationHint: locationHint,
+      hasExactBranchCoords: hasExactBranchCoords,
+      overrideCards: overrideCards,
+      paymentMode: paymentMode,
+      bookingSlot: bookingSlot,
+      targetDate: targetDate,
+    );
+    return bundle.quotes;
   }
 }

@@ -88,6 +88,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   Map<String, String> _verifierUrls = {};
   final Map<String, WebVenueLiveState> _webVenueStates = {};
   final Set<String> _timedOutVerifierKeys = {};
+  final Map<String, int> _verifierRetryNonces = {};
+  final Set<String> _savedSnapshotKeys = {};
+  int _fetchSeq = 0;
   Mode? _lastVerifierMode;
   bool _isLoading = false;
   bool _hasFetched = false;
@@ -1149,6 +1152,16 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     setState(() => _timedOutVerifierKeys.add(platformKey));
   }
 
+  void _retryPlatformVerification(String platformKey) {
+    HapticFeedback.lightImpact();
+    setState(() {
+      _timedOutVerifierKeys.remove(platformKey);
+      _webVenueStates.remove(platformKey);
+      _verifierRetryNonces[platformKey] = (_verifierRetryNonces[platformKey] ?? 0) + 1;
+      _recomputeEffectiveQuotes();
+    });
+  }
+
   Future<void> _fetchQuotes() async {
     final bill = double.tryParse(_billController.text) ?? 0.0;
     if (bill <= 0) {
@@ -1157,13 +1170,14 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       );
       return;
     }
+    final seq = ++_fetchSeq;
     setState(() {
       _isLoading = true;
       _fetchError = null;
     });
     try {
       final coords = await _ensureLocation();
-      final results = await _offerService.getRankedQuotes(
+      final bundle = await _offerService.getRankedQuotesBundle(
         restaurantId: widget.restaurantId,
         bill: bill,
         notEligible: 0.0,
@@ -1179,12 +1193,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         bookingSlot: _bookingSlot,
         targetDate: _selectedDate,
       );
-      final baseSettings = await _offerService.loadSettings();
-      final effectiveSettings = _effectiveSettings(baseSettings);
-      final wallet = await _offerService.loadWallet();
-      final customDisc = await _offerService.loadCustomDiscounts(widget.restaurantId);
-      final updatedLinks = await _offerService.loadLinks(widget.restaurantId);
-      final urls = _resolveVerifierUrls(updatedLinks);
+      if (!mounted || seq != _fetchSeq) return;
+      final effectiveSettings = _effectiveSettings(bundle.settings);
+      final urls = _resolveVerifierUrls(bundle.links);
       if (mounted) {
         setState(() {
           if (_lastVerifierMode != _mode) {
@@ -1197,20 +1208,20 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             _lastVerifierMode = _mode;
           }
           _cachedSettings = effectiveSettings;
-          _cachedWallet = wallet;
-          _cachedCustomDiscounts = customDisc;
-          _baseQuotes = results;
+          _cachedWallet = bundle.wallet;
+          _cachedCustomDiscounts = bundle.customDiscounts;
+          _baseQuotes = bundle.quotes;
           _verifierUrls = urls;
           _recomputeEffectiveQuotes();
           _isLoading = false;
           _hasFetched = true;
         });
         if (!_media.hasAnyMedia) {
-          _loadVenueMedia(updatedLinks, forceRefresh: false);
+          _loadVenueMedia(bundle.links, forceRefresh: false);
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _fetchSeq) {
         setState(() {
           _isLoading = false;
           _fetchError = e.toString();
@@ -1662,6 +1673,63 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     }
   }
 
+  DineOutQuote _toDineOutQuote(Quote item) => DineOutQuote(
+        id: item.site.name,
+        platformName: _styles[item.site]!.name,
+        offerType: _mode == Mode.booking ? OfferType.preBook : OfferType.walkIn,
+        platformOfferPercent: item.offer.percent,
+        platformOfferCap: item.offer.cap,
+        platformFlatDiscount: item.offer.percent <= 0 ? item.flatDisc : 0.0,
+        bankName: item.bank?.title,
+        bankOfferPercent: item.bank?.percent ?? 0.0,
+        bankOfferCap: item.bank?.cap,
+        bankFlatDiscount: (item.bank?.percent ?? 0.0) <= 0 ? item.bankDisc : 0.0,
+        bankOfferMinBill:
+            (item.bank != null && item.bank!.minBill > 0) ? item.bank!.minBill : null,
+        convenienceFee: item.fee,
+        creditsApplied: item.credit,
+        coverCharge: item.coverCharge,
+        cashbackValue: item.earnLater + item.cashbackLater,
+      );
+
+  String _currentSnapshotKey(double bill) =>
+      '${widget.restaurantId}|${_mode.name}|${bill.round()}|${DateFormat('yyyy-MM-dd').format(_selectedDate)}|${_bookingSlot.name}';
+
+  Future<void> _saveCurrentComparison() async {
+    final validQuotes = _quotes.where((r) => r.quote != null).map((r) => r.quote!).toList();
+    if (validQuotes.isEmpty) return;
+    final bill = double.tryParse(_billController.text) ?? validQuotes.first.bill;
+    final snapKey = _currentSnapshotKey(bill);
+    HapticFeedback.lightImpact();
+
+    final savedComp = SavedDineOutComparison(
+      id: 'cmp_${DateTime.now().millisecondsSinceEpoch}',
+      restaurantId: widget.restaurantId,
+      restaurantJson: widget.restaurant?.toJson(),
+      restaurantName: widget.restaurantName,
+      totalBill: bill,
+      notEligibleAmount: 0.0,
+      splitCount: 1,
+      bookingDate: _mode == Mode.booking ? _selectedDate : null,
+      bookingSlot: _mode == Mode.booking ? _bookingSlot.name : null,
+      createdAt: DateTime.now(),
+      quotes: validQuotes.map(_toDineOutQuote).toList(),
+    );
+    await _historyService.saveDineOutComparison(savedComp);
+    if (!mounted) return;
+    setState(() => _savedSnapshotKeys.add(snapKey));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Comparison saved to History'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: Color(0xFF0D8F4F),
+        ),
+      );
+  }
+
   Future<void> _autoRecordDeal(
     Quote q, {
     required double creditsBefore,
@@ -1698,29 +1766,8 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       await AccountStorageService.updateAccountCredits(style.schemeKey, newBalance);
     }
 
-    final dineOutQuotes = _quotes
-        .where((r) => r.quote != null)
-        .map((r) {
-          final item = r.quote!;
-          return DineOutQuote(
-            id: item.site.name,
-            platformName: _styles[item.site]!.name,
-            offerType: _mode == Mode.booking ? OfferType.preBook : OfferType.walkIn,
-            platformOfferPercent: item.offer.percent,
-            platformOfferCap: item.offer.cap,
-            platformFlatDiscount: item.offer.percent <= 0 ? item.flatDisc : 0.0,
-            bankName: item.bank?.title,
-            bankOfferPercent: item.bank?.percent ?? 0.0,
-            bankOfferCap: item.bank?.cap,
-            bankFlatDiscount: (item.bank?.percent ?? 0.0) <= 0 ? item.bankDisc : 0.0,
-            bankOfferMinBill: (item.bank != null && item.bank!.minBill > 0) ? item.bank!.minBill : null,
-            convenienceFee: item.fee,
-            creditsApplied: item.credit,
-            coverCharge: item.coverCharge,
-            cashbackValue: item.earnLater + item.cashbackLater,
-          );
-        })
-        .toList();
+    final dineOutQuotes =
+        _quotes.where((r) => r.quote != null).map((r) => _toDineOutQuote(r.quote!)).toList();
 
     final savedComp = SavedDineOutComparison(
       id: 'deal_${DateTime.now().millisecondsSinceEpoch}',
@@ -1733,27 +1780,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       bookingDate: _mode == Mode.booking ? _selectedDate : null,
       bookingSlot: _mode == Mode.booking ? _bookingSlot.name : null,
       createdAt: DateTime.now(),
-      quotes: dineOutQuotes.isNotEmpty
-          ? dineOutQuotes
-          : [
-              DineOutQuote(
-                id: q.site.name,
-                platformName: style.name,
-                offerType: _mode == Mode.booking ? OfferType.preBook : OfferType.walkIn,
-                platformOfferPercent: q.offer.percent,
-                platformOfferCap: q.offer.cap,
-                platformFlatDiscount: q.offer.percent <= 0 ? q.flatDisc : 0.0,
-                bankName: q.bank?.title,
-                bankOfferPercent: q.bank?.percent ?? 0.0,
-                bankOfferCap: q.bank?.cap,
-                bankFlatDiscount: (q.bank?.percent ?? 0.0) <= 0 ? q.bankDisc : 0.0,
-                bankOfferMinBill: (q.bank != null && q.bank!.minBill > 0) ? q.bank!.minBill : null,
-                convenienceFee: q.fee,
-                creditsApplied: q.credit,
-                coverCharge: q.coverCharge,
-                cashbackValue: q.earnLater + q.cashbackLater,
-              ),
-            ],
+      quotes: dineOutQuotes.isNotEmpty ? dineOutQuotes : [_toDineOutQuote(q)],
     );
     await _historyService.saveDineOutComparison(savedComp);
 
@@ -1913,6 +1940,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               targetDate: _selectedDate,
               guests: _guests,
               bookingSlot: _bookingSlot,
+              retryNonces: _verifierRetryNonces,
               onVenueVerified: _onVenueVerified,
               onVenueTimedOut: _onVenueTimedOut,
             ),
@@ -2081,8 +2109,37 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             ),
           ],
           _buildWinnerBanner(validQuotes.first),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: () {
+              final curBill = double.tryParse(_billController.text) ?? validQuotes.first.quote!.bill;
+              final saved = _savedSnapshotKeys.contains(_currentSnapshotKey(curBill));
+              return OutlinedButton.icon(
+                onPressed: _saveCurrentComparison,
+                icon: Icon(
+                  saved ? Icons.bookmark_added_rounded : Icons.bookmark_add_outlined,
+                  size: 16,
+                  color: const Color(0xFF0D8F4F),
+                ),
+                label: Text(
+                  saved ? 'Saved to History' : 'Save Comparison',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0D8F4F),
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide(color: const Color(0xFF0D8F4F).withValues(alpha: 0.45)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+              );
+            }(),
+          ),
           if (validQuotes.length > 1) ...[
-            const SizedBox(height: 18),
+            const SizedBox(height: 10),
             Text(
               'Other Platforms (Cheapest First)',
               style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -2550,6 +2607,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               q.site == Site.swiggy ||
               (q.site == Site.magicpin && _isMagicpinConnected && _mode == Mode.walkin))
             _buildMembershipToggleCard(q, isDark, onGreen: true),
+          _buildPlatformVerifyStatusRow(q.site, onGreen: true),
           const SizedBox(height: 12),
           _buildPlatformActionButton(q, onGreenCard: true),
         ],
@@ -2673,10 +2731,118 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                 q.site == Site.swiggy ||
                 (q.site == Site.magicpin && _isMagicpinConnected && _mode == Mode.walkin))
               _buildMembershipToggleCard(q, isDark),
+            _buildPlatformVerifyStatusRow(q.site),
             const SizedBox(height: 10),
             _buildPlatformActionButton(q, onGreenCard: false),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildPlatformVerifyStatusRow(Site site, {bool onGreen = false}) {
+    final key = _styles[site]!.schemeKey;
+    if (!_verifierUrls.containsKey(key)) return const SizedBox.shrink();
+    final isLoaded = _webVenueStates[key]?.loaded == true;
+    if (isLoaded) return const SizedBox.shrink();
+    final timedOut = _timedOutVerifierKeys.contains(key);
+    final fg = onGreen ? Colors.white : Colors.orange.shade700;
+    final bg = onGreen
+        ? Colors.white.withValues(alpha: 0.16)
+        : Colors.amber.withValues(alpha: 0.12);
+
+    if (!timedOut) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(strokeWidth: 1.6, color: fg),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Checking live...',
+                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: fg),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          InkWell(
+            onTap: () => _retryPlatformVerification(key),
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: fg.withValues(alpha: 0.45), width: 0.7),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.refresh_rounded, size: 13, color: fg),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Timed out • Retry',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: fg),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (site == Site.district && _mode == Mode.booking)
+            InkWell(
+              onTap: () => _launchPlatformFlow(site, isBookSeat: true, forceWebView: true),
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: onGreen
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : const Color(0xFFE23744).withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: (onGreen ? Colors.white : const Color(0xFFE23744)).withValues(alpha: 0.4),
+                    width: 0.7,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.open_in_browser_rounded,
+                      size: 13,
+                      color: onGreen ? Colors.white : const Color(0xFFE23744),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Verify on District',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: onGreen ? Colors.white : const Color(0xFFE23744),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -48,6 +48,7 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
   bool _visitedSyncUrl = false;
   bool _launchedExternalPayment = false;
   bool _userSteppedBack = false;
+  bool _isInspecting = false;
   DateTime? _lastUserTapAt;
   int _transientRetries = 0;
 
@@ -283,7 +284,8 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
   }
 
   Future<void> _inspectPage(String url) async {
-    if (!mounted) return;
+    if (!mounted || _isInspecting) return;
+    _isInspecting = true;
     try {
       final canGoBack = await _controller.canGoBack();
       if (canGoBack != _canGoBack && mounted) {
@@ -328,7 +330,10 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
           _triggerAutoCloseIfConnected();
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isInspecting = false;
+    }
   }
 
   void _triggerAutoCloseIfConnected() {
