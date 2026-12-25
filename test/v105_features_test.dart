@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pricebite/core/extractors.dart';
+import 'package:pricebite/core/fee_config.dart';
 import 'package:pricebite/core/http_client.dart';
 import 'package:pricebite/core/linking.dart';
 import 'package:pricebite/core/models.dart';
@@ -15,6 +16,7 @@ import 'package:pricebite/screens/connected_accounts_screen.dart';
 import 'package:pricebite/screens/dine_out_history_screen.dart';
 import 'package:pricebite/screens/live_compare_screen.dart';
 import 'package:pricebite/services/account_storage_service.dart';
+import 'package:pricebite/services/app_update_service.dart';
 import 'package:pricebite/services/discovery/fallback_offers.dart';
 import 'package:pricebite/services/discovery/location_resolver.dart';
 import 'package:pricebite/services/discovery/platform_discovery_service.dart';
@@ -1906,6 +1908,97 @@ void main() {
       );
       expect(bundle.links.single.id, equals('3'));
       expect(bundle.quotes, isNotEmpty);
+    });
+
+    test('v1.0.8: FeeConfig parsing, strict Prime eligibility, offer TTL/clear-on-0, WebView allowlist & APK SHA-256', () async {
+      // 1. Centralized fees + safe comma rupee & rating parsing
+      expect(FeeConfig.defaultWalkinFee(Site.district), equals(29.0));
+      expect(FeeConfig.defaultWalkinFee(Site.swiggy), equals(25.0));
+      expect(FeeConfig.defaultWalkinFee(Site.eazydiner), equals(20.0));
+      expect(FeeConfig.defaultWalkinFee(Site.magicpin), equals(5.0));
+      expect(FeeConfig.defaultBookingFee(Site.eazydiner), equals(0.0));
+      expect(FeeConfig.parseRupeeAmount('₹1,200 for two'), equals(1200.0));
+      expect(FeeConfig.parseRupeeAmount('₹2,450.50'), equals(2450.5));
+      expect(FeeConfig.parseRupeeAmount(''), isNull);
+      expect(FeeConfig.parseRating(null), equals(0.0));
+      expect(FeeConfig.parseRating(6.2), equals(0.0));
+      expect(FeeConfig.parseRating('4.4'), equals(4.4));
+
+      // 2. EazyDiner Prime guarantee applies ONLY with explicit primeEligible evidence
+      final nonPrimePage = const PageOffers(
+        site: Site.eazydiner,
+        offers: [
+          Offer(site: Site.eazydiner, mode: Mode.walkin, title: '10% OFF', percent: 10, fee: 20),
+        ],
+        bank: [],
+        primeEligible: false,
+      );
+      final nonPrimeQ = quoteFor(
+        page: nonPrimePage,
+        mode: Mode.walkin,
+        bill: 1000,
+        settings: Settings(hasEazyDinerPrime: true, cards: const []),
+        wallet: Wallet(const []),
+      ).quote!;
+      expect(nonPrimeQ.flatDisc, equals(100.0));
+
+      final primePage = const PageOffers(
+        site: Site.eazydiner,
+        offers: [
+          Offer(
+            site: Site.eazydiner,
+            mode: Mode.walkin,
+            title: '10% OFF',
+            percent: 10,
+            fee: 20,
+            primeEligible: true,
+          ),
+        ],
+        bank: [],
+        primeEligible: true,
+      );
+      final primeQ = quoteFor(
+        page: primePage,
+        mode: Mode.walkin,
+        bill: 1000,
+        settings: Settings(hasEazyDinerPrime: true, cards: const []),
+        wallet: Wallet(const []),
+      ).quote!;
+      expect(primeQ.flatDisc, equals(250.0));
+
+      // 3. OfferService custom discount TTL (12h) & clear-on-0
+      final svc = OfferService();
+      final t0 = DateTime(2026, 12, 25, 10, 0);
+      await svc.saveCustomPlatformOffers('ttl_1', Site.district, walkin: 40.0, booking: 30.0, now: t0);
+      expect((await svc.loadCustomDiscounts('ttl_1', now: t0.add(const Duration(hours: 2))))['district_walkin'], equals(40.0));
+      // Withdrawn offer (0%) clears immediately
+      await svc.saveCustomPlatformOffers('ttl_1', Site.district, walkin: 0.0, now: t0.add(const Duration(hours: 3)));
+      final afterClear = await svc.loadCustomDiscounts('ttl_1', now: t0.add(const Duration(hours: 3)));
+      expect(afterClear.containsKey('district_walkin'), isFalse);
+      expect(afterClear['district_booking'], equals(30.0));
+      // Remaining offer expires after 12h TTL
+      expect(await svc.loadCustomDiscounts('ttl_1', now: t0.add(const Duration(hours: 13))), isEmpty);
+
+      // 4. WebView host allowlist blocks spoofing & unrelated external domains
+      expect(PlatformSessionService.isAllowedPlatformHost('swiggy', Uri.parse('https://www.swiggy.com/dineout')), isTrue);
+      expect(PlatformSessionService.isAllowedPlatformHost('eazydiner', Uri.parse('https://checkout.razorpay.com/v1')), isTrue);
+      expect(PlatformSessionService.isAllowedPlatformHost('swiggy', Uri.parse('https://evil-swiggy.com/login')), isFalse);
+      expect(PlatformSessionService.isAllowedPlatformHost('district', Uri.parse('https://phishing.example.org')), isFalse);
+
+      // 5. APK release parser captures SHA-256 digest cleanly
+      final validHex = 'a' * 64;
+      final rel = AppUpdateService.parseReleasePayload({
+        'tag_name': 'v1.0.8',
+        'assets': [
+          {
+            'name': 'app-arm64-v8a-release.apk',
+            'browser_download_url': 'https://example.com/app-arm64-v8a-release.apk',
+            'size': 20000000,
+            'digest': 'sha256:$validHex',
+          },
+        ],
+      });
+      expect(rel?.sha256, equals(validHex));
     });
   });
 }

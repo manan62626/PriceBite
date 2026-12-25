@@ -1078,11 +1078,11 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             cap: oppCap,
             minBill: oppMin ?? 0.0,
             fee: oppMode == Mode.booking ? 0.0 : settings.convenienceFee(site, oppMode),
-            primeEligible: web?.primeEligible ?? (site == Site.eazydiner && oppPct > 0),
+            primeEligible: web?.primeEligible ?? false,
           ),
         ],
         bank: const [],
-        primeEligible: web?.primeEligible ?? (site == Site.eazydiner && oppPct > 0),
+        primeEligible: web?.primeEligible ?? false,
       );
       final q = quoteFor(
         page: oppPage,

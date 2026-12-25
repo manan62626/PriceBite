@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:geolocator/geolocator.dart';
 import '../../core/extractors.dart';
+import '../../core/fee_config.dart';
 import '../../core/http_client.dart';
 import '../../core/linking.dart';
 import '../../core/models.dart';
@@ -153,9 +154,8 @@ class PlatformFeedFetchers {
               seenIds.add(muid);
               final locality = (item['locality'] ?? item['subtitle'] ?? '').toString().trim();
               final city = (item['city'] ?? 'Nearby').toString().trim();
-              final rating = (item['rating'] as num?)?.toDouble() ?? 4.2;
-              final costForTwo = (item['cost_for_two'] as num?)?.toDouble() ??
-                  (cfg.name.contains('Fine Dining') ? 2000.0 : 800.0);
+              final rating = FeeConfig.parseRating(item['rating']);
+              final costForTwo = FeeConfig.parseRupeeAmount(item['cost_for_two']) ?? 0.0;
 
               final nameLower = name.toLowerCase();
               final localityLower = locality.toLowerCase();
@@ -237,7 +237,7 @@ class PlatformFeedFetchers {
                 lng: hasCoords ? rLng : null,
                 hasVerifiedCoords: hasCoords,
                 rating: rating,
-                reviewsCount: 150 + (name.hashCode.abs() % 400),
+                reviewsCount: 0,
                 priceForTwo: costForTwo,
                 iconEmoji: finalEmoji,
                 isTrending: dist <= 3.0 || walkinDiscount >= 25.0 || (hasTableBooking && prebookDiscount >= 25.0),
@@ -264,13 +264,13 @@ class PlatformFeedFetchers {
                     preBook: hasTableBooking && prebookDiscount > 0
                         ? OfferDetail(
                             percentage: prebookDiscount,
-                            convenienceFee: 5.0,
+                            convenienceFee: FeeConfig.magicpinWalkinFee,
                             description: 'Flat ${prebookDiscount.toInt()}% OFF Table Reservation',
                           )
                         : const OfferDetail(),
                     walkIn: OfferDetail(
                       percentage: walkinDiscount,
-                      convenienceFee: 5.0,
+                      convenienceFee: FeeConfig.magicpinWalkinFee,
                       isVoucher: isVoucherDeal,
                       description: isVoucherDeal
                           ? (walkinDiscount > 0
@@ -381,12 +381,10 @@ class PlatformFeedFetchers {
               urlSlug: code,
               fallbackCity: loc.cityName,
             );
-            final rating = (item['user_reviews']?['avg_rating'] as num?)?.toDouble() ?? 4.2;
+            final rating = FeeConfig.parseRating(item['user_reviews']?['avg_rating']);
             final cuisines = (item['cuisines'] ?? '').toString().trim();
 
-            var costForTwo = 1200.0;
-            final costMatch = RegExp(r'(\d+)').firstMatch((item['cost_for_two'] ?? '').toString());
-            if (costMatch != null) costForTwo = double.tryParse(costMatch.group(1)!) ?? 1200.0;
+            final costForTwo = FeeConfig.parseRupeeAmount(item['cost_for_two']) ?? 0.0;
 
             final acceptsEazypay = item['accepts_eazypay'] == true;
             final bookable = item['bookable'] == true;
@@ -453,7 +451,7 @@ class PlatformFeedFetchers {
               lng: rLng,
               hasVerifiedCoords: true,
               rating: rating,
-              reviewsCount: (item['user_reviews']?['count'] as num?)?.toInt() ?? (100 + (name.hashCode.abs() % 300)),
+              reviewsCount: (item['user_reviews']?['count'] as num?)?.toInt() ?? 0,
               priceForTwo: costForTwo,
               iconEmoji: finalEmoji,
               isTrending: dist <= 3.0 || discountPct >= 20.0,
@@ -586,7 +584,7 @@ class PlatformFeedFetchers {
           seenIds.add(rid);
 
           final locality = (info['locality'] ?? '').toString().trim();
-          final rating = (info['avgRating'] as num?)?.toDouble() ?? 4.2;
+          final rating = FeeConfig.parseRating(info['avgRating']);
           final cuisines = ((info['cuisines'] as List?)?.map((x) => x.toString()).toList() ?? []).join(', ');
           final mediaPhotos = extractImageUrls(info['mediaFiles']);
           final hlList = (info['highlights'] as List?)
@@ -606,9 +604,7 @@ class PlatformFeedFetchers {
             hlList.add('Serves Non-Veg');
           }
 
-          var costForTwo = 1000.0;
-          final costMatch = RegExp(r'(\d+)').firstMatch((info['costForTwo'] ?? '').toString());
-          if (costMatch != null) costForTwo = double.tryParse(costMatch.group(1)!) ?? 1000.0;
+          final costForTwo = FeeConfig.parseRupeeAmount(info['costForTwo']) ?? 0.0;
 
           final vendorDisc = info['vendorOffer']?['info']?['discountInfo']?['discountValue'];
           final walkinPct = vendorDisc is num ? vendorDisc.toDouble() : 0.0;
@@ -728,7 +724,7 @@ class PlatformFeedFetchers {
             lng: rLng,
             hasVerifiedCoords: hasCoords,
             rating: cand.rating,
-            reviewsCount: 150 + (cand.name.hashCode.abs() % 400),
+            reviewsCount: 0,
             priceForTwo: cand.costForTwo,
             iconEmoji: isPubOrBar ? '🍻' : (isCafe ? '☕' : (walkinPct >= 20 || prebookPct >= 20 ? '🍷' : '🍽️')),
             isTrending: (dist > 0 && dist <= 3.0) || walkinPct >= 20 || prebookPct >= 20,
@@ -750,13 +746,13 @@ class PlatformFeedFetchers {
                 preBook: prebookPct > 0
                     ? OfferDetail(
                         percentage: prebookPct,
-                        convenienceFee: 25.0,
+                        convenienceFee: FeeConfig.swiggyWalkinFee,
                         description: 'Flat ${prebookPct.toInt()}% OFF Pre-booking',
                       )
                     : const OfferDetail(),
                 walkIn: OfferDetail(
                   percentage: walkinPct,
-                  convenienceFee: 25.0,
+                  convenienceFee: FeeConfig.swiggyWalkinFee,
                   description: walkinPct > 0 ? 'Save ${walkinPct.toInt()}% via SwiggyPay' : 'Pay bill via SwiggyPay',
                 ),
                 payBillDeepLink: 'swiggydiners://details/${cand.rid}?source=sharing',
@@ -852,8 +848,8 @@ class PlatformFeedFetchers {
               .toString()
               .replaceAll(RegExp(r'\s*chain$', caseSensitive: false), '')
               .trim();
-          final rating = double.tryParse('${md['rating']}') ?? 4.2;
-          final costForTwo = double.tryParse('${md['cft']}') ?? 1200.0;
+          final rating = FeeConfig.parseRating(md['rating']);
+          final costForTwo = FeeConfig.parseRupeeAmount(md['cft']) ?? 0.0;
 
           final payOffer = double.tryParse('${md['pay_offer']}');
           final benefitOffer = double.tryParse('${md['benefit_offer']}');
@@ -893,7 +889,7 @@ class PlatformFeedFetchers {
             lng: rLng,
             hasVerifiedCoords: true,
             rating: rating,
-            reviewsCount: 180 + (name.hashCode.abs() % 500),
+            reviewsCount: 0,
             priceForTwo: costForTwo,
             iconEmoji: emojiForNameAndCuisine(name, cuisines),
             isTrending: dist <= 3.0 || discountPct >= 20 || prebookPct >= 20,
@@ -917,13 +913,13 @@ class PlatformFeedFetchers {
                 preBook: prebookPct > 0
                     ? OfferDetail(
                         percentage: prebookPct,
-                        convenienceFee: 29.0,
+                        convenienceFee: FeeConfig.districtWalkinFee,
                         description: 'Flat ${prebookPct.toInt()}% OFF Table Reservation',
                       )
                     : const OfferDetail(),
                 walkIn: OfferDetail(
                   percentage: discountPct,
-                  convenienceFee: 29.0,
+                  convenienceFee: FeeConfig.districtWalkinFee,
                   description: discountPct > 0
                       ? 'Save ${discountPct.toInt()}% + District Credits'
                       : 'Pay bill via District Dining',
@@ -1028,10 +1024,10 @@ class PlatformFeedFetchers {
                   if (dist > 15.0) continue;
 
                   seenIds.add(rid);
-                  final rating = double.tryParse((item['rating']?['value'] ?? '').toString()) ?? 4.3;
+                  final rating = FeeConfig.parseRating(item['rating']?['value']);
                   String locality = '';
                   String cuisines = 'Multi-Cuisine';
-                  double costForTwo = 1200.0;
+                  double costForTwo = 0.0;
 
                   for (final sub in item['subtitles'] as List? ?? []) {
                     if (sub is! Map<String, dynamic>) continue;
@@ -1042,8 +1038,7 @@ class PlatformFeedFetchers {
                     } else if (subId == 'cuisine_cost') {
                       if (parts.isNotEmpty) cuisines = (parts[0]?['text'] ?? '').toString();
                       if (parts.length > 1) {
-                        final cm = RegExp(r'(\d+)').firstMatch((parts[1]?['text'] ?? '').toString());
-                        if (cm != null) costForTwo = double.tryParse(cm.group(1)!) ?? 1200.0;
+                        costForTwo = FeeConfig.parseRupeeAmount(parts[1]?['text']) ?? 0.0;
                       }
                     }
                   }
@@ -1086,7 +1081,7 @@ class PlatformFeedFetchers {
                     lng: coords.lng,
                     hasVerifiedCoords: true,
                     rating: rating,
-                    reviewsCount: 180 + (name.hashCode.abs() % 500),
+                    reviewsCount: 0,
                     priceForTwo: costForTwo,
                     iconEmoji: emojiForNameAndCuisine(name, cuisines),
                     isTrending: dist <= 3.0 || discountPct >= 20,
@@ -1105,13 +1100,13 @@ class PlatformFeedFetchers {
                         preBook: prebookPct > 0
                             ? OfferDetail(
                                 percentage: prebookPct,
-                                convenienceFee: 29.0,
+                                convenienceFee: FeeConfig.districtWalkinFee,
                                 description: 'Flat ${prebookPct.toInt()}% OFF Table Reservation',
                               )
                             : const OfferDetail(),
                         walkIn: OfferDetail(
                           percentage: discountPct,
-                          convenienceFee: 29.0,
+                          convenienceFee: FeeConfig.districtWalkinFee,
                           description: discountPct > 0
                               ? 'Save ${discountPct.toInt()}% + District Credits'
                               : 'Pay bill via District Dining',
@@ -1274,8 +1269,8 @@ class PlatformFeedFetchers {
             booking: bPct > 0 ? bPct : null,
           );
 
-          final rating = double.tryParse('${md['rating'] ?? md['avg_rating'] ?? ''}') ?? 4.3;
-          final cost = double.tryParse('${md['cost_for_two'] ?? ''}') ?? 1400.0;
+          final rating = FeeConfig.parseRating(md['rating'] ?? md['avg_rating']);
+          final cost = FeeConfig.parseRupeeAmount(md['cost_for_two']) ?? 0.0;
           final cuisines = (md['cuisines'] is List)
               ? (md['cuisines'] as List).join(', ')
               : (md['cuisines']?.toString() ?? 'Dining & Cafe');
@@ -1294,7 +1289,7 @@ class PlatformFeedFetchers {
             lng: hasCoords ? rLng : null,
             hasVerifiedCoords: hasCoords,
             rating: rating,
-            reviewsCount: 150,
+            reviewsCount: 0,
             priceForTwo: cost,
             iconEmoji: emojiForNameAndCuisine(name, cuisines),
             isTrending: wPct >= 15 || bPct >= 15,
@@ -1444,11 +1439,9 @@ class PlatformFeedFetchers {
             );
           }
 
-          var cost = 1500.0;
-          final costM = RegExp(r'(\d+)').firstMatch((it['cost_for_two'] ?? '').toString());
-          if (costM != null) cost = double.tryParse(costM.group(1)!) ?? 1500.0;
+          final cost = FeeConfig.parseRupeeAmount(it['cost_for_two']) ?? 0.0;
           final cuisines = (it['cuisines'] ?? 'Multi-Cuisine').toString().trim();
-          final rating = (it['user_reviews']?['avg_rating'] as num?)?.toDouble() ?? (it['rating'] as num?)?.toDouble() ?? 4.3;
+          final rating = FeeConfig.parseRating(it['user_reviews']?['avg_rating'] ?? it['rating']);
           final ezPhotos = extractImageUrls(it['image']);
 
           out.add(Restaurant(
@@ -1462,7 +1455,7 @@ class PlatformFeedFetchers {
             lng: hasCoords ? rLng : null,
             hasVerifiedCoords: hasCoords,
             rating: rating,
-            reviewsCount: 180,
+            reviewsCount: 0,
             priceForTwo: cost,
             iconEmoji: emojiForNameAndCuisine(name, cuisines),
             isTrending: dealPct >= 15 || it['is_prime'] == true,
@@ -1626,9 +1619,9 @@ class PlatformFeedFetchers {
               lat: hasCoords ? rLat : null,
               lng: hasCoords ? rLng : null,
               hasVerifiedCoords: hasCoords,
-              rating: (s['rating'] as num?)?.toDouble() ?? 4.2,
-              reviewsCount: 100,
-              priceForTwo: 1000.0,
+              rating: FeeConfig.parseRating(s['rating']),
+              reviewsCount: 0,
+              priceForTwo: FeeConfig.parseRupeeAmount(s['cost_for_two'] ?? mObj?['cost_for_two']) ?? 0.0,
               iconEmoji: emojiForNameAndCuisine(name, subcats.join(', ')),
               isTrending: mpPct >= 15,
               imageUrl: mpPhotos.isNotEmpty ? mpPhotos.first : null,
@@ -1718,9 +1711,7 @@ class PlatformFeedFetchers {
                     continue;
                   }
                   seenIds.add(rid);
-                  var cost = 1200.0;
-                  final cm = RegExp(r'(\d+)').firstMatch((info['costForTwoMessage'] ?? '').toString());
-                  if (cm != null) cost = double.tryParse(cm.group(1)!) ?? 1200.0;
+                  final cost = FeeConfig.parseRupeeAmount(info['costForTwoMessage']) ?? 0.0;
 
                   final vc = (info['vegClassifier'] ?? '').toString().toUpperCase();
                   final isPureVeg = info['veg'] == true || vc == 'VEG' || vc == 'VEG_CLASSIFIER_VEG';
@@ -1734,7 +1725,7 @@ class PlatformFeedFetchers {
                     city: citySlug,
                     cuisines: ((info['cuisines'] as List?) ?? const []).join(', '),
                     cost: cost,
-                    rating: (info['avgRating'] as num?)?.toDouble() ?? 4.3,
+                    rating: FeeConfig.parseRating(info['avgRating']),
                     matchedByName: matchedByName,
                     extraTags: [
                       if (isPureVeg) 'Pure Veg',
@@ -1830,7 +1821,7 @@ class PlatformFeedFetchers {
               lng: parsedOffers.lng,
               hasVerifiedCoords: hasCoords,
               rating: cand.rating,
-              reviewsCount: 150,
+              reviewsCount: 0,
               priceForTwo: cand.cost,
               iconEmoji: emojiForNameAndCuisine(cand.name, cand.cuisines),
               isTrending: walkinPct >= 15 || bookingPct >= 15,
@@ -1957,9 +1948,9 @@ class PlatformFeedFetchers {
           lat: hasCoords ? rLat : null,
           lng: hasCoords ? rLng : null,
           hasVerifiedCoords: hasCoords,
-          rating: double.tryParse('${md['rating']}') ?? 4.2,
-          reviewsCount: 150,
-          priceForTwo: double.tryParse('${md['cft']}') ?? 600.0,
+          rating: FeeConfig.parseRating(md['rating']),
+          reviewsCount: 0,
+          priceForTwo: FeeConfig.parseRupeeAmount(md['cft']) ?? 0.0,
           iconEmoji: '🥗',
           imageUrl: distPhotos.isNotEmpty ? distPhotos.first : null,
           galleryImages: distPhotos,
@@ -2042,9 +2033,9 @@ class PlatformFeedFetchers {
               lat: hasCoords ? rLat : null,
               lng: hasCoords ? rLng : null,
               hasVerifiedCoords: hasCoords,
-              rating: (s['rating'] as num?)?.toDouble() ?? 4.2,
-              reviewsCount: 120,
-              priceForTwo: 600.0,
+              rating: FeeConfig.parseRating(s['rating']),
+              reviewsCount: 0,
+              priceForTwo: FeeConfig.parseRupeeAmount(s['cost_for_two'] ?? mObj?['cost_for_two']) ?? 0.0,
               iconEmoji: '🥗',
               imageUrl: photos.isNotEmpty ? photos.first : null,
               galleryImages: photos,

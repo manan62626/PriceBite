@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'fee_config.dart';
 import 'models.dart';
 
 enum PaymentMethodMode { cards, upi, wallet }
@@ -36,16 +37,11 @@ class Settings {
 
   double redeem(Site s) => redeemPct[s] ?? 100;
 
-  static double defaultWalkinFee(Site s) => switch (s) {
-        Site.district => 29.0,
-        Site.swiggy => 25.0, // 21.18 fee + 3.82 GST
-        Site.eazydiner => 20.0, // Live PayEazy checkout convenience fee
-        Site.magicpin => 5.0,
-      };
+  static double defaultWalkinFee(Site s) => FeeConfig.defaultWalkinFee(s);
 
   double convenienceFee(Site s, Mode m) {
     if (m == Mode.booking) {
-      return 0.0; // Table reservation itself has ₹0 convenience fee across all 4 platforms
+      return FeeConfig.defaultBookingFee(s);
     }
     if (customFees != null && customFees!.containsKey(s)) {
       return customFees![s]!;

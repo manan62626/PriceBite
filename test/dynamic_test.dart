@@ -12,8 +12,9 @@ void main() {
 
   group(
     'Live metro geocoding & nearby fetch',
-    skip: const bool.fromEnvironment('SKIP_LIVE_API_TESTS')
-        ? 'Skipped live network probe when SKIP_LIVE_API_TESTS=true'
+    skip: !const bool.fromEnvironment('RUN_LIVE_API_TESTS') ||
+            const bool.fromEnvironment('SKIP_LIVE_API_TESTS')
+        ? 'Live network test opt-in (pass --dart-define=RUN_LIVE_API_TESTS=true)'
         : false,
     () {
   test('Dynamic Reverse Geocoding and City Resolution across Indian Metros', () async {

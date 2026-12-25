@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'fee_config.dart';
 import 'models.dart';
 
 final _pct = RegExp(r'(\d+(?:\.\d+)?)\s*%');
@@ -236,7 +237,7 @@ PageOffers _eazy(String html, DateTime now) {
   final off = d['offers'];
   final offers = <Offer>[];
 
-  var primeEligible = d['accepts_eazypay'] == true || d['is_prime'] == true || _at(off, ['best_walkin']) != null;
+  var primeEligible = d['is_prime'] == true;
 
   void addFlat(dynamic o, Mode mode, String label) {
     final disc = _at(o, ['discount']);
@@ -257,21 +258,21 @@ PageOffers _eazy(String html, DateTime now) {
       flat: type == 'flat' ? v : 0,
       cap: (disc['maximum_discount'] as num?)?.toDouble(),
       minBill: (disc['minimum_transaction'] as num?)?.toDouble() ?? 0,
-      fee: mode == Mode.walkin ? 20.0 : 0.0,
+      fee: FeeConfig.defaultFee(Site.eazydiner, mode),
       slots: mode == Mode.booking ? _slotsFromText(timing) : const {BookingSlot.all},
-      primeEligible: isPrimeOffer || mode == Mode.walkin,
+      primeEligible: isPrimeOffer,
     ));
   }
 
   addFlat(_at(off, ['best_walkin']), Mode.walkin, 'Walk-in');
   if (offers.every((o) => o.mode != Mode.walkin) && d['accepts_eazypay'] == true) {
-    offers.add(const Offer(
+    offers.add(Offer(
       site: Site.eazydiner,
       mode: Mode.walkin,
       title: 'PayEazy Standard Bill Pay',
       percent: 0,
-      fee: 20,
-      primeEligible: true,
+      fee: FeeConfig.eazyDinerWalkinFee,
+      primeEligible: d['is_prime'] == true,
       note: 'No instant restaurant discount on Walk-in bill payment',
     ));
   }
@@ -416,7 +417,7 @@ PageOffers _district(String html, DateTime targetDate) {
       if (isTodayOnly && diffDays > 0 && hasNonTodayBooking) continue;
     }
     final parsedFee = isWalkin
-        ? 29.0
+        ? FeeConfig.districtWalkinFee
         : (_num(RegExp(r'cover(?:\s*charge)?\s*(?:of|:)?\s*₹\s*([\d,]+)', caseSensitive: false), '$title $subTitle') ?? 0.0);
     final distFeePerGuest = !isWalkin &&
         parsedFee > 0 &&
@@ -543,7 +544,7 @@ PageOffers _magicpin(String html) {
         mode: Mode.walkin,
         title: '${walkinPct.round()}% OFF Magicpay',
         percent: walkinPct,
-        fee: 5.0,
+        fee: FeeConfig.magicpinWalkinFee,
         note: 'Flat ${walkinPct.round()}% instant OFF via Magicpay',
       ));
     } else if (magicPayAvailable) {
@@ -552,7 +553,7 @@ PageOffers _magicpin(String html) {
         mode: Mode.walkin,
         title: 'Magicpay (Standard Bill Pay)',
         percent: 0.0,
-        fee: 5.0,
+        fee: FeeConfig.magicpinWalkinFee,
         note: 'Pay bill via Magicpin (₹5 fee)',
       ));
     }
@@ -618,7 +619,7 @@ PageOffers _magicpin(String html) {
           mode: Mode.walkin,
           title: '${walkinPct.round()}% OFF Magicpay',
           percent: walkinPct,
-          fee: 5.0,
+          fee: FeeConfig.magicpinWalkinFee,
           note: 'Flat ${walkinPct.round()}% OFF via Magicpay',
         ),
     ],

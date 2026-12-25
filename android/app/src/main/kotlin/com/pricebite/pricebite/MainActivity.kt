@@ -1,6 +1,7 @@
 package com.pricebite.pricebite
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     private val shareChannelName = "com.pricebite/share_receiver"
@@ -143,6 +146,74 @@ class MainActivity : FlutterActivity() {
                             result.success(dir.absolutePath)
                         } catch (e: Exception) {
                             result.error("DIR_ERROR", e.message, null)
+                        }
+                    }
+                    "verifyApk" -> {
+                        val path = call.argument<String>("path")
+                        val expectedSha256 = call.argument<String>("expectedSha256")?.trim()?.lowercase()
+                        if (path.isNullOrBlank()) {
+                            result.success(mapOf("ok" to false, "reason" to "APK path is empty"))
+                            return@setMethodCallHandler
+                        }
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.success(mapOf("ok" to false, "reason" to "Downloaded APK not found"))
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            if (!expectedSha256.isNullOrEmpty()) {
+                                val md = MessageDigest.getInstance("SHA-256")
+                                FileInputStream(file).use { fis ->
+                                    val buf = ByteArray(8192)
+                                    while (true) {
+                                        val read = fis.read(buf)
+                                        if (read <= 0) break
+                                        md.update(buf, 0, read)
+                                    }
+                                }
+                                val actual = md.digest().joinToString("") { "%02x".format(it) }
+                                if (actual != expectedSha256) {
+                                    result.success(mapOf("ok" to false, "reason" to "SHA-256 checksum mismatch"))
+                                    return@setMethodCallHandler
+                                }
+                            }
+                            @Suppress("DEPRECATION")
+                            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                PackageManager.GET_SIGNING_CERTIFICATES
+                            } else {
+                                PackageManager.GET_SIGNATURES
+                            }
+                            val archiveInfo = packageManager.getPackageArchiveInfo(path, flags)
+                            if (archiveInfo == null) {
+                                result.success(mapOf("ok" to false, "reason" to "Invalid APK package metadata"))
+                                return@setMethodCallHandler
+                            }
+                            if (archiveInfo.packageName != packageName) {
+                                result.success(mapOf("ok" to false, "reason" to "Package ID mismatch (${archiveInfo.packageName})"))
+                                return@setMethodCallHandler
+                            }
+                            val installedInfo = packageManager.getPackageInfo(packageName, flags)
+                            val installedSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                installedInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet() ?: emptySet()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                installedInfo.signatures?.map { it.toCharsString() }?.toSet() ?: emptySet()
+                            }
+                            val archiveSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                archiveInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet() ?: emptySet()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                archiveInfo.signatures?.map { it.toCharsString() }?.toSet() ?: emptySet()
+                            }
+                            if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() &&
+                                installedSigs.intersect(archiveSigs).isEmpty()
+                            ) {
+                                result.success(mapOf("ok" to false, "reason" to "APK signing certificate does not match installed app"))
+                                return@setMethodCallHandler
+                            }
+                            result.success(mapOf("ok" to true))
+                        } catch (e: Exception) {
+                            result.success(mapOf("ok" to false, "reason" to (e.message ?: "Verification error")))
                         }
                     }
                     "installApk" -> {

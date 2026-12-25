@@ -551,10 +551,14 @@ class PlatformJsScripts {
                 var rdMin = toNum(rd.discount.minimum_transaction);
                 if (rdCap !== null) walkinCap = rdCap;
                 if (rdMin !== null) walkinMinBill = rdMin;
-                primeEligible = true;
+                if (rd.is_prime === true || rd.offer_type === 'prime' || pd.is_prime === true) {
+                  primeEligible = true;
+                }
               } else {
                 walkinPct = 0;
               }
+              if (pd.is_prime === true) primeEligible = true;
+              if (primeEligible === null) primeEligible = false;
               if (Array.isArray(pd.coupons_listing)) {
                 for (var c = 0; c < pd.coupons_listing.length && structuredOffers.length < 35; c++) {
                   var cp = pd.coupons_listing[c];
@@ -601,12 +605,13 @@ class PlatformJsScripts {
                 if (bwCap !== null) walkinCap = bwCap;
                 if (bwMin !== null) walkinMinBill = bwMin;
                 hasPayBill = !payRequiresBooking;
-                primeEligible = true;
+                if (off.best_walkin.offer_type === 'prime' || ed.is_prime === true) {
+                  primeEligible = true;
+                }
               } else {
                 walkinPct = 0;
                 if (ed.accepts_eazypay === true && !payRequiresBooking) {
                   hasPayBill = true;
-                  primeEligible = true;
                 }
               }
               var bdRaw = off.best_deals;
@@ -624,7 +629,6 @@ class PlatformJsScripts {
                     bookingCap = toNum(bd.discount.maximum_discount);
                     bookingMinBill = toNum(bd.discount.minimum_transaction);
                   }
-                  if (bdVal > 0) primeEligible = true;
                   var bdSlot = String(bd.time_slot || bd.timings || bd.valid_timings || bd.subtitle || '');
                   if (bdSlot) {
                     slotHints.push(bdVal + '% ' + bdSlot);
@@ -684,7 +688,6 @@ class PlatformJsScripts {
             if (rdDom && !payRequiresBooking) {
               walkinPct = parseFloat(rdDom[1]);
               hasPayBill = true;
-              primeEligible = true;
             }
             if (isBooking) fee = 0;
             // EazyPoints ONLY if explicit deduction/toggle exists on bill pay checkout

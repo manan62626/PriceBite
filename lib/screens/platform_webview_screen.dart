@@ -187,8 +187,7 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
                       (parsedApp?.scheme.toLowerCase() == 'magicpin') ||
                       (parsed.host.contains('magicpin.in') &&
                           parsed.path.replaceAll(RegExp(r'/+$'), '') == '/app') ||
-                      (parsedApp?.scheme.toLowerCase() == 'swiggydiners') ||
-                      parsed.scheme == 'intent';
+                      (parsedApp?.scheme.toLowerCase() == 'swiggydiners');
                   if (recentTap || isExplicitCheckoutHandoff) {
                     _launchedExternalPayment = true;
                     await _launchExternalScheme(userAppUrl, rawOriginal: url);
@@ -197,6 +196,12 @@ class _PlatformWebViewScreenState extends State<PlatformWebViewScreen>
                 }
               }
               if (PlatformSessionService.isBlockedAppHijackUri(parsed)) {
+                return NavigationDecision.prevent;
+              }
+              if (!PlatformSessionService.isAllowedPlatformHost(_config.key, parsed)) {
+                try {
+                  await launchUrl(parsed, mode: LaunchMode.externalApplication);
+                } catch (_) {}
                 return NavigationDecision.prevent;
               }
             }

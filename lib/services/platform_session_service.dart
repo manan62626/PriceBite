@@ -383,6 +383,56 @@ class PlatformSessionService {
       );
 
 
+  static const Map<String, List<String>> _platformAllowedHosts = {
+    'district': ['district.in', 'edition.in', 'zomato.com'],
+    'swiggy': ['swiggy.com'],
+    'eazydiner': ['eazydiner.com'],
+    'magicpin': ['magicpin.in'],
+  };
+
+  static const List<String> _sharedCheckoutAndAuthHosts = [
+    'razorpay.com',
+    'payu.in',
+    'payu.money',
+    'payubiz.in',
+    'juspay.in',
+    'billdesk.com',
+    'paytm.in',
+    'paytm.com',
+    'phonepe.com',
+    'cashfree.com',
+    'ccavenue.com',
+    'npci.org.in',
+    'hdfcbank.com',
+    'icicibank.com',
+    'axisbank.com',
+    'sbi.co.in',
+    'onlinesbi.sbi',
+    'kotak.com',
+    'indusind.com',
+    'idfcfirstbank.com',
+    'yesbank.in',
+    'accounts.google.com',
+    'appleid.apple.com',
+    'pay.google.com',
+  ];
+
+  static bool _hostMatchesSuffix(String host, String allowed) =>
+      host == allowed || host.endsWith('.$allowed');
+
+  /// Restricts logged-in platform WebViews strictly to the platform's own domains
+  /// plus trusted Indian payment/3DS/auth hosts (sending everything else to the system browser).
+  static bool isAllowedPlatformHost(String platformKey, Uri uri) {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return true;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty) return false;
+    final key = normalizeKey(platformKey);
+    final platformHosts = _platformAllowedHosts[key] ?? const [];
+    if (platformHosts.any((h) => _hostMatchesSuffix(host, h))) return true;
+    return _sharedCheckoutAndAuthHosts.any((h) => _hostMatchesSuffix(host, h));
+  }
+
   static bool isExternalAppUri(Uri uri) => isPaymentOrDialerUri(uri);
 
   /// Resolves Android `intent://...#Intent;scheme=...;end` or regular custom scheme URI.

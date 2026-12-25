@@ -112,9 +112,9 @@ QuoteResult quoteFor({
     );
   }
 
-  // EazyDiner Prime guarantee: min 25% OFF (only when the outlet participates in Prime / PayEazy deals)
+  // EazyDiner Prime guarantee: min 25% OFF ONLY when the page explicitly confirms Prime eligibility
   var effectiveOffer = best;
-  final isEazyPrimeOutlet = page.primeEligible || effectiveOffer.primeEligible || effectiveOffer.percent > 0;
+  final isEazyPrimeOutlet = page.primeEligible || effectiveOffer.primeEligible;
   if (page.site == Site.eazydiner && settings.hasEazyDinerPrime && isEazyPrimeOutlet) {
     if (effectiveOffer.percent < 25.0) {
       effectiveOffer = Offer(

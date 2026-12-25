@@ -48,6 +48,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
   double? _userLng;
 
   Timer? _searchDebounce;
+  int _searchSeq = 0;
   bool _isLiveSearching = false;
   String _activeLiveSearchQuery = '';
   List<Restaurant> _liveSearchResults = [];
@@ -505,6 +506,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
 
     if (trimmed.length < 3) {
       _searchDebounce?.cancel();
+      _searchSeq++;
       if (_isLiveSearching || _liveSearchResults.isNotEmpty || _activeLiveSearchQuery.isNotEmpty) {
         setState(() {
           _isLiveSearching = false;
@@ -541,6 +543,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       return;
     }
 
+    final seq = ++_searchSeq;
     setState(() {
       _isLiveSearching = true;
       _activeLiveSearchQuery = trimmed;
@@ -555,6 +558,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         refLng = pos?.longitude;
       } catch (_) {}
     }
+    if (!mounted || seq != _searchSeq) return;
     refLat ??= 28.6139;
     refLng ??= 77.2090;
 
@@ -564,7 +568,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         userLat: refLat,
         userLng: refLng,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       if (_searchController.text.trim().toLowerCase() != trimmed.toLowerCase()) return;
       setState(() {
         _liveSearchResults = results;
@@ -573,7 +577,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       _applyFilters();
       unawaited(_scheduleHomeMediaEnrichment(results));
     } catch (_) {
-      if (mounted && _searchController.text.trim().toLowerCase() == trimmed.toLowerCase()) {
+      if (mounted && seq == _searchSeq && _searchController.text.trim().toLowerCase() == trimmed.toLowerCase()) {
         setState(() => _isLiveSearching = false);
       }
     }
@@ -926,8 +930,8 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
         }
       }
 
-      // 2. Minimum Rating & Max Distance
-      if (_filters.minRating != null && rest.rating < _filters.minRating!) {
+      // 2. Minimum Rating & Max Distance (unknown ratings excluded when filter active)
+      if (_filters.minRating != null && (rest.rating <= 0 || rest.rating < _filters.minRating!)) {
         return false;
       }
       if (_filters.maxDistanceKm != null && rest.distanceKm > _filters.maxDistanceKm!) {
@@ -2265,29 +2269,31 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0D8F4F),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            restaurant.rating > 0 ? restaurant.rating.toStringAsFixed(1) : '4.3',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
+                    if (restaurant.rating > 0) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0D8F4F),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              restaurant.rating.toStringAsFixed(1),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 2),
-                          const Icon(Icons.star, color: Colors.white, size: 10),
-                        ],
+                            const SizedBox(width: 2),
+                            const Icon(Icons.star, color: Colors.white, size: 10),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               )
@@ -2363,29 +2369,31 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0D8F4F),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              restaurant.rating > 0 ? restaurant.rating.toStringAsFixed(1) : '4.3',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
+                      if (restaurant.rating > 0) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0D8F4F),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                restaurant.rating.toStringAsFixed(1),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 2),
-                            const Icon(Icons.star, color: Colors.white, size: 10),
-                          ],
+                              const SizedBox(width: 2),
+                              const Icon(Icons.star, color: Colors.white, size: 10),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

@@ -19,9 +19,11 @@ class OfferService {
   static const _settingsKey = 'user_settings_v1';
   static const _walletKey = 'wallet_v1';
   static const _customOffersKey = 'custom_restaurant_offers_v2';
+  static const _customOffersTsKey = 'custom_restaurant_offers_ts_v1';
   static const _cacheIndexKey = 'platform_cache_index_v1';
   static const int maxCachedRestaurants = 250;
   static const Duration maxCacheAge = Duration(days: 30);
+  static const Duration customOfferTtl = Duration(hours: 12);
   static bool _prunedThisSession = false;
 
   static double haversineKm(double lat1, double lng1, double lat2, double lng2) =>
@@ -109,13 +111,64 @@ class OfferService {
     }
   }
 
-  Future<Map<String, double>> loadCustomDiscounts(String restaurantId) async {
+  Future<Map<String, int>> _loadCustomOfferTimestamps(
+    SharedPreferences prefs,
+    String restaurantId,
+  ) async {
+    final raw = prefs.getString('${_customOffersTsKey}_$restaurantId');
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return {
+        for (final e in decoded.entries)
+          if (e.value is num) e.key: (e.value as num).toInt(),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<Map<String, double>> loadCustomDiscounts(
+    String restaurantId, {
+    Duration maxAge = customOfferTtl,
+    DateTime? now,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString('${_customOffersKey}_$restaurantId');
     if (raw == null) return {};
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      return map.map((k, v) => MapEntry(k, (v as num).toDouble()));
+      final timestamps = await _loadCustomOfferTimestamps(prefs, restaurantId);
+      final cutoffMs = (now ?? DateTime.now()).millisecondsSinceEpoch - maxAge.inMilliseconds;
+      final out = <String, double>{};
+      var pruned = false;
+      for (final e in map.entries) {
+        final ts = timestamps[e.key];
+        if (ts == null || ts < cutoffMs) {
+          pruned = true;
+          continue;
+        }
+        final val = (e.value as num).toDouble();
+        if (val > 0) {
+          out[e.key] = val;
+        } else {
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        if (out.isEmpty) {
+          await prefs.remove('${_customOffersKey}_$restaurantId');
+          await prefs.remove('${_customOffersTsKey}_$restaurantId');
+        } else {
+          await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(out));
+          final keptTs = {
+            for (final k in out.keys)
+              if (timestamps.containsKey(k)) k: timestamps[k]!,
+          };
+          await prefs.setString('${_customOffersTsKey}_$restaurantId', jsonEncode(keptTs));
+        }
+      }
+      return out;
     } catch (_) {
       return {};
     }
@@ -154,6 +207,7 @@ class OfferService {
           idx.remove(id);
           await prefs.remove('${_linksKey}_$id');
           await prefs.remove('${_customOffersKey}_$id');
+          await prefs.remove('${_customOffersTsKey}_$id');
         }
       }
       await prefs.setString(_cacheIndexKey, jsonEncode(idx));
@@ -194,17 +248,32 @@ class OfferService {
       idx.remove(id);
       await prefs.remove('${_linksKey}_$id');
       await prefs.remove('${_customOffersKey}_$id');
+      await prefs.remove('${_customOffersTsKey}_$id');
     }
     await prefs.setString(_cacheIndexKey, jsonEncode(idx));
     return toRemove.length;
   }
 
-  Future<void> saveCustomDiscount(String restaurantId, Site site, double percent) async {
+  Future<void> saveCustomDiscount(String restaurantId, Site site, double percent, {DateTime? now}) async {
     final prefs = await SharedPreferences.getInstance();
-    final current = await loadCustomDiscounts(restaurantId);
-    if (current[site.name] == percent) return;
-    current[site.name] = percent;
-    await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+    final current = await loadCustomDiscounts(restaurantId, now: now);
+    final timestamps = await _loadCustomOfferTimestamps(prefs, restaurantId);
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    if (percent <= 0) {
+      final hadKey = current.remove(site.name) != null;
+      timestamps.remove(site.name);
+      if (!hadKey) return;
+    } else {
+      current[site.name] = percent;
+      timestamps[site.name] = nowMs;
+    }
+    if (current.isEmpty) {
+      await prefs.remove('${_customOffersKey}_$restaurantId');
+      await prefs.remove('${_customOffersTsKey}_$restaurantId');
+    } else {
+      await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+      await prefs.setString('${_customOffersTsKey}_$restaurantId', jsonEncode(timestamps));
+    }
     await _touchCacheIndex(prefs, restaurantId);
   }
 
@@ -213,23 +282,50 @@ class OfferService {
     Site site, {
     double? walkin,
     double? booking,
+    DateTime? now,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final current = await loadCustomDiscounts(restaurantId);
+    final current = await loadCustomDiscounts(restaurantId, now: now);
+    final timestamps = await _loadCustomOfferTimestamps(prefs, restaurantId);
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     var changed = false;
+    final walkinKey = '${site.name}_walkin';
+    final bookingKey = '${site.name}_booking';
+
     if (walkin != null) {
-      if (current['${site.name}_walkin'] != walkin || current[site.name] != walkin) {
-        current['${site.name}_walkin'] = walkin;
+      if (walkin <= 0) {
+        if (current.remove(walkinKey) != null) changed = true;
+        if (current.remove(site.name) != null) changed = true;
+        timestamps.remove(walkinKey);
+        timestamps.remove(site.name);
+      } else {
+        if (current[walkinKey] != walkin || current[site.name] != walkin) {
+          changed = true;
+        }
+        current[walkinKey] = walkin;
         current[site.name] = walkin;
-        changed = true;
+        timestamps[walkinKey] = nowMs;
+        timestamps[site.name] = nowMs;
       }
     }
-    if (booking != null && current['${site.name}_booking'] != booking) {
-      current['${site.name}_booking'] = booking;
-      changed = true;
+    if (booking != null) {
+      if (booking <= 0) {
+        if (current.remove(bookingKey) != null) changed = true;
+        timestamps.remove(bookingKey);
+      } else {
+        if (current[bookingKey] != booking) changed = true;
+        current[bookingKey] = booking;
+        timestamps[bookingKey] = nowMs;
+      }
     }
     if (!changed) return;
-    await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+    if (current.isEmpty) {
+      await prefs.remove('${_customOffersKey}_$restaurantId');
+      await prefs.remove('${_customOffersTsKey}_$restaurantId');
+    } else {
+      await prefs.setString('${_customOffersKey}_$restaurantId', jsonEncode(current));
+      await prefs.setString('${_customOffersTsKey}_$restaurantId', jsonEncode(timestamps));
+    }
     await _touchCacheIndex(prefs, restaurantId);
   }
 

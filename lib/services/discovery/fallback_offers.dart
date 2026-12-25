@@ -1,3 +1,4 @@
+import '../../core/fee_config.dart';
 import '../../core/models.dart';
 
 /// Fallback offer wrapper used ONLY when a platform HTML page could not be scraped.
@@ -26,7 +27,7 @@ PageOffers buildFallbackOffersForSite(
                     mode: Mode.walkin,
                     title: customOfferTitle ?? '${walkinPct.toStringAsFixed(0)}% OFF District Walk-in',
                     percent: walkinPct,
-                    fee: 29.0,
+                    fee: FeeConfig.districtWalkinFee,
                     note: 'Estimated ${walkinPct.toStringAsFixed(0)}% OFF (verifying live checkout)',
                   ),
                 if (bookingPct > 0)
@@ -58,7 +59,7 @@ PageOffers buildFallbackOffersForSite(
                     mode: Mode.walkin,
                     title: customOfferTitle ?? '${walkinPct.toStringAsFixed(0)}% OFF Dineout Pay',
                     percent: walkinPct,
-                    fee: 25.0,
+                    fee: FeeConfig.swiggyWalkinFee,
                     note: 'Estimated ${walkinPct.toStringAsFixed(0)}% OFF (verifying live checkout)',
                   ),
                 if (bookingPct > 0)
@@ -88,8 +89,7 @@ PageOffers buildFallbackOffersForSite(
               mode: Mode.walkin,
               title: customOfferTitle ?? '${walkinPct.toStringAsFixed(0)}% OFF PayEazy',
               percent: walkinPct,
-              fee: 20.0,
-              primeEligible: true,
+              fee: FeeConfig.eazyDinerWalkinFee,
               note: 'Estimated ${walkinPct.toStringAsFixed(0)}% OFF via PayEazy (verifying live checkout)',
             ),
           if (bookingPct > 0)
@@ -99,11 +99,9 @@ PageOffers buildFallbackOffersForSite(
               title: customOfferTitle ?? '${bookingPct.toStringAsFixed(0)}% OFF Prime Booking',
               percent: bookingPct,
               fee: 0.0,
-              primeEligible: true,
               note: 'Estimated ${bookingPct.toStringAsFixed(0)}% OFF on table reservation (₹0 fee)',
             ),
         ],
-        primeEligible: walkinPct > 0 || bookingPct > 0,
         bank: const [],
         earnPercent: 0.0,
       );
@@ -117,7 +115,7 @@ PageOffers buildFallbackOffersForSite(
           mode: Mode.walkin,
           title: customOfferTitle ?? '${walkinPct.toStringAsFixed(0)}% OFF Magicpay Dining',
           percent: walkinPct,
-          fee: 5.0,
+          fee: FeeConfig.magicpinWalkinFee,
           note: 'Flat ${walkinPct.toStringAsFixed(0)}% instant OFF via Magicpay',
         ));
       }

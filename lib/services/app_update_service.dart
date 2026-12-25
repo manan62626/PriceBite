@@ -37,6 +37,7 @@ class AppReleaseInfo {
   final int apkSizeBytes;
   final String releaseNotes;
   final String releasePageUrl;
+  final String? sha256;
 
   const AppReleaseInfo({
     required this.tagName,
@@ -47,6 +48,7 @@ class AppReleaseInfo {
     required this.apkSizeBytes,
     required this.releaseNotes,
     required this.releasePageUrl,
+    this.sha256,
   });
 
   String get formattedSizeMb {
@@ -90,8 +92,8 @@ class AppUpdateService {
   static bool get isInAppUpdateSupported => !kIsWeb && Platform.isAndroid;
 
   /// Must match the `version:` in `pubspec.yaml` as fallback when platform channels are absent.
-  static const String fallbackVersionName = '1.0.7';
-  static const int fallbackVersionCode = 8;
+  static const String fallbackVersionName = '1.0.8';
+  static const int fallbackVersionCode = 9;
 
   /// Normalizes user input such as `owner/repo`, `https://github.com/owner/repo`,
   /// or a custom `https://.../version.json` URL into a canonical fetchable API URL.
@@ -317,6 +319,8 @@ class AppUpdateService {
           (json['versionCode'] as num?)?.toInt() ??
           parsed.buildNumber;
 
+      final rawSha = (json['sha256'] ?? json['digest'] ?? '').toString().trim();
+      final cleanSha = rawSha.replaceFirst(RegExp(r'^sha256:', caseSensitive: false), '').toLowerCase();
       return AppReleaseInfo(
         tagName: ver,
         versionName: parsed.versionName,
@@ -326,6 +330,7 @@ class AppUpdateService {
         apkSizeBytes: (json['size'] as num?)?.toInt() ?? 0,
         releaseNotes: (json['notes'] ?? json['body'] ?? '').toString().trim(),
         releasePageUrl: (json['releasePageUrl'] ?? json['html_url'] ?? apkUrl).toString(),
+        sha256: RegExp(r'^[a-f0-9]{64}$').hasMatch(cleanSha) ? cleanSha : null,
       );
     }
 
@@ -391,10 +396,16 @@ class AppUpdateService {
       }
     }
 
+    String? assetSha256;
     if (chosenAsset != null) {
       apkUrl = (chosenAsset['browser_download_url'] ?? '').toString().trim();
       assetName = (chosenAsset['name'] ?? 'PriceBite.apk').toString();
       apkSize = (chosenAsset['size'] as num?)?.toInt() ?? 0;
+      final rawDigest = (chosenAsset['digest'] ?? chosenAsset['sha256'] ?? '').toString().trim();
+      final cleanDigest = rawDigest.replaceFirst(RegExp(r'^sha256:', caseSensitive: false), '').toLowerCase();
+      if (RegExp(r'^[a-f0-9]{64}$').hasMatch(cleanDigest)) {
+        assetSha256 = cleanDigest;
+      }
     } else {
       // Fallback: extract direct .apk link from release body text if provided manually
       final bodyApkMatch = RegExp(r'https?://[^\s\)\]]+\.apk\b', caseSensitive: false).firstMatch(notes);
@@ -414,6 +425,7 @@ class AppUpdateService {
       apkSizeBytes: apkSize,
       releaseNotes: notes,
       releasePageUrl: htmlUrl.isNotEmpty ? htmlUrl : apkUrl,
+      sha256: assetSha256,
     );
   }
 
@@ -584,6 +596,20 @@ class AppUpdateService {
         await finalFile.delete();
       }
       await partFile.rename(targetPath);
+
+      final verification = await _channel.invokeMapMethod<String, dynamic>(
+        'verifyApk',
+        {
+          'path': targetPath,
+          if (release.sha256 != null) 'expectedSha256': release.sha256,
+        },
+      );
+      if (verification != null && verification['ok'] != true) {
+        if (await finalFile.exists()) await finalFile.delete();
+        throw StateError(
+          'APK verification failed: ${verification['reason'] ?? 'Unknown error'}',
+        );
+      }
       return targetPath;
     } catch (e) {
       try {
