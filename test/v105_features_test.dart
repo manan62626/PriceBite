@@ -1589,6 +1589,7 @@ void main() {
       expect(Settings.defaultWalkinFee(Site.district), equals(29.0));
 
       // 2. District /book navigation & inspection scripts target real dropdown + mealtime + offer containers
+      //    and only click interactive elements (never heading div wrappers) via SPA .click()
       final navJs = PlatformSessionService.buildBookingNavigateScript(
         'district',
         targetDateIso: '2026-12-25',
@@ -1599,6 +1600,9 @@ void main() {
       expect(navJs, contains('aria-expanded'));
       expect(navJs, contains('role="menuitem"'));
       expect(navJs, contains('#tr-mealtime-section [role="button"]'));
+      expect(navJs, contains('[data-role="button"]'));
+      expect(navJs, isNot(contains('location.assign')));
+      expect(navJs, contains('0?'));
 
       final inspectJs = PlatformSessionService.buildVenueInspectionScript(
         'district',
@@ -1608,6 +1612,8 @@ void main() {
       );
       expect(inspectJs, contains('#tr-mealtime-section [role="button"]'));
       expect(inspectJs, contains('#tr-offer-section .tile-item'));
+      expect(inspectJs, contains('0?'));
+      expect(inspectJs, contains('hasBookSeat = true'));
 
       // 3. District extractor skips today-only pre-book offers when tomorrow is selected and non-today offers exist
       final tomorrow = DateTime.now().add(const Duration(days: 1));
@@ -1667,14 +1673,57 @@ void main() {
       expect(titleMeta.title, equals('ILLUZION Luxe Club'));
       expect(titleMeta.otherAliases.first, equals('Oscar Luxe Club'));
 
-      // 2. Far-away city label renders cleanly
+      // 2. Far-away city label renders cleanly & prefers venue area over stale query city
       expect(
         RestaurantDisplayHelpers.formatDistanceWithCity(160.9, 'noida', '160.9 km away'),
         equals('Noida • 160.9 km'),
       );
       expect(
+        RestaurantDisplayHelpers.formatDistanceWithCity(
+          151.3,
+          'Noida',
+          '151.3 km away',
+          area: 'Janakpuri, West Delhi',
+        ),
+        equals('West Delhi • 151.3 km'),
+      );
+      expect(
         RestaurantDisplayHelpers.formatDistanceWithCity(2.4, 'noida', '2.4 km away'),
         equals('2.4 km away'),
+      );
+
+      // 2b. LocationResolver.inferVenueCity resolves EazyDiner, District, Swiggy slugs cleanly
+      expect(
+        LocationResolver.inferVenueCity(
+          area: 'Janakpuri, West Delhi',
+          urlSlug: 'delhi-ncr/castles-barbeque-janakpuri-west-delhi-693053',
+          fallbackCity: 'Noida',
+        ),
+        equals('West Delhi'),
+      );
+      expect(
+        LocationResolver.inferVenueCity(
+          area: 'Spectrum Metro Mall, Sector 75',
+          urlSlug: '/ncr/the-barbeque-company-sector-75-noida',
+          fallbackCity: 'Delhi NCR',
+        ),
+        equals('Noida'),
+      );
+      expect(
+        LocationResolver.inferVenueCity(
+          area: 'DLF Mall of India',
+          urlSlug: 'noida-1',
+          fallbackCity: 'Delhi NCR',
+        ),
+        equals('Noida'),
+      );
+      expect(
+        LocationResolver.inferVenueCity(
+          explicitCity: 'Delhi NCR',
+          area: 'Indirapuram, Ghaziabad',
+          fallbackCity: 'Noida',
+        ),
+        equals('Ghaziabad'),
       );
 
       // 3. Synthetic 'Menu match: ...' tags NEVER trigger the Serves badge

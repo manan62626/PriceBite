@@ -759,31 +759,45 @@ class PlatformSessionService {
           };
 
           if (key === 'district') {
+            var findDateTrigger = function() {
+              var triggers = document.querySelectorAll('button[aria-haspopup="menu"], button[aria-label="Dropdown"]');
+              var dateHintRe = /\b(?:today|tomorrow|mon|tue|wed|thu|fri|sat|sun)\b|\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i;
+              for (var ti = 0; ti < triggers.length; ti++) {
+                var txt = (triggers[ti].innerText || '').replace(/\s+/g, ' ').trim();
+                if (dateHintRe.test(txt)) return triggers[ti];
+              }
+              return triggers.length > 0 ? triggers[0] : null;
+            };
+
             if (!/\/book/i.test(location.pathname)) {
               var canRetryBook = !window.__pbDistBookTs || (Date.now() - window.__pbDistBookTs > 2500);
               if (canRetryBook) {
                 var bookAnchor = document.querySelector('a[href*="/book"]');
-                if (bookAnchor && bookAnchor.getAttribute('href')) {
+                if (bookAnchor) {
                   window.__pbDistBookTs = Date.now();
                   bookAnchor.removeAttribute('target');
-                  var rawHref = bookAnchor.getAttribute('href');
-                  var absHref = /^https?:\/\//i.test(rawHref) ? rawHref : (location.origin + (rawHref.charAt(0) === '/' ? '' : '/') + rawHref);
-                  location.assign(absHref);
+                  bookAnchor.click();
                 } else {
-                  var bEls = document.querySelectorAll('button, a, [role="button"], div');
-                  var clickedBook = false;
-                  for (var bi = 0; bi < bEls.length; bi++) {
-                    var bt = (bEls[bi].innerText || bEls[bi].getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-                    if (bt && bt.length <= 40 && /\bbook\s*(?:a\s*)?table\b/i.test(bt) && bEls[bi].children.length <= 3) {
-                      window.__pbDistBookTs = Date.now();
-                      bEls[bi].removeAttribute && bEls[bi].removeAttribute('target');
-                      bEls[bi].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-                      clickedBook = true;
+                  var interactiveEls = document.querySelectorAll('button, a, [role="button"], [data-role="button"]');
+                  var exactBtn = null;
+                  var partialBtn = null;
+                  for (var bi = 0; bi < interactiveEls.length; bi++) {
+                    var el = interactiveEls[bi];
+                    var bt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                    if (!bt || bt.length > 40) continue;
+                    if (/^book\s*(?:a\s*)?table$/i.test(bt)) {
+                      exactBtn = el;
                       break;
                     }
+                    if (!partialBtn && /\bbook\s*(?:a\s*)?table\b/i.test(bt)) {
+                      partialBtn = el;
+                    }
                   }
-                  if (!clickedBook && clickMatching(/\bbook\s*(?:a\s*)?table\b/i)) {
+                  var targetBtn = exactBtn || partialBtn;
+                  if (targetBtn) {
                     window.__pbDistBookTs = Date.now();
+                    targetBtn.removeAttribute && targetBtn.removeAttribute('target');
+                    targetBtn.click();
                   }
                 }
               }
@@ -793,7 +807,7 @@ class PlatformSessionService {
               var monthNames = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
               var dayNum = parseInt(parts[2], 10);
               var monStr = monthNames[parseInt(parts[1], 10) - 1] || '';
-              var dateRe = new RegExp('(?:^|\\b)' + dayNum + '\\s*' + monStr + '(?:\\b|$)', 'i');
+              var dateRe = new RegExp('(?:^|\\b)0?' + dayNum + '\\s*' + monStr + '(?:\\b|$)', 'i');
 
               var selectMealTab = function() {
                 if (targetSlot !== 'breakfast' && targetSlot !== 'lunch' && targetSlot !== 'dinner') return;
@@ -810,7 +824,7 @@ class PlatformSessionService {
                 }
               };
 
-              var trigger = document.querySelector('button[aria-haspopup="menu"], button[aria-label="Dropdown"]');
+              var trigger = findDateTrigger();
               var triggerTxt = trigger ? (trigger.innerText || '').replace(/\s+/g, ' ').trim() : '';
               if (trigger && triggerTxt && dateRe.test(triggerTxt)) {
                 window.__pbDistDatePicked = targetDateIso;
@@ -1438,6 +1452,11 @@ class PlatformSessionService {
 
             // On District /book page, scope live meal tabs & offer tiles strictly to #tr-mealtime-section and #tr-offer-section
             if (isBooking && /\/book/i.test(location.pathname)) {
+              var mealSectionEl = document.getElementById('tr-mealtime-section');
+              var offerSectionEl = document.getElementById('tr-offer-section');
+              if (mealSectionEl || offerSectionEl) {
+                hasBookSeat = true;
+              }
               var activeTab = '';
               var mealTabs = document.querySelectorAll('#tr-mealtime-section [role="button"]');
               if (mealTabs.length === 0) {
@@ -1505,12 +1524,18 @@ class PlatformSessionService {
                 }
               }
               if (retrievedFromPaymentPage && targetDateIso) {
-                var trig = document.querySelector('button[aria-haspopup="menu"], button[aria-label="Dropdown"]');
+                var allTrigs = document.querySelectorAll('button[aria-haspopup="menu"], button[aria-label="Dropdown"]');
+                var dateHintRe2 = /\b(?:today|tomorrow|mon|tue|wed|thu|fri|sat|sun)\b|\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b/i;
+                var trig = allTrigs.length > 0 ? allTrigs[0] : null;
+                for (var dti = 0; dti < allTrigs.length; dti++) {
+                  var dtTxt = (allTrigs[dti].innerText || '').replace(/\s+/g, ' ').trim();
+                  if (dateHintRe2.test(dtTxt)) { trig = allTrigs[dti]; break; }
+                }
                 var trigTxt = trig ? (trig.innerText || '').replace(/\s+/g, ' ').trim() : '';
                 var dParts = targetDateIso.split('-');
                 if (trigTxt && dParts.length === 3) {
                   var mNames = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
-                  var dRe = new RegExp('(?:^|\\b)' + parseInt(dParts[2], 10) + '\\s*' + (mNames[parseInt(dParts[1], 10) - 1] || '') + '(?:\\b|$)', 'i');
+                  var dRe = new RegExp('(?:^|\\b)0?' + parseInt(dParts[2], 10) + '\\s*' + (mNames[parseInt(dParts[1], 10) - 1] || '') + '(?:\\b|$)', 'i');
                   if (!dRe.test(trigTxt)) {
                     retrievedFromPaymentPage = false;
                   }

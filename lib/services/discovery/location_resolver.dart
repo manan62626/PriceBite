@@ -316,6 +316,131 @@ class LocationResolver {
     );
   }
 
+  static const Set<String> _genericCityLabels = {
+    'nearby',
+    'delhi ncr',
+    'ncr',
+    'restaurants',
+    'current location',
+  };
+
+  static const List<({String slug, String display})> _citySlugTable = [
+    (slug: 'greater noida', display: 'Greater Noida'),
+    (slug: 'central delhi', display: 'Central Delhi'),
+    (slug: 'south delhi', display: 'South Delhi'),
+    (slug: 'north delhi', display: 'North Delhi'),
+    (slug: 'east delhi', display: 'East Delhi'),
+    (slug: 'west delhi', display: 'West Delhi'),
+    (slug: 'new delhi', display: 'New Delhi'),
+    (slug: 'navi mumbai', display: 'Navi Mumbai'),
+    (slug: 'gurugram', display: 'Gurugram'),
+    (slug: 'gurgaon', display: 'Gurugram'),
+    (slug: 'faridabad', display: 'Faridabad'),
+    (slug: 'ghaziabad', display: 'Ghaziabad'),
+    (slug: 'noida', display: 'Noida'),
+    (slug: 'delhi', display: 'Delhi'),
+    (slug: 'bengaluru', display: 'Bengaluru'),
+    (slug: 'bangalore', display: 'Bengaluru'),
+    (slug: 'mumbai', display: 'Mumbai'),
+    (slug: 'thane', display: 'Thane'),
+    (slug: 'pune', display: 'Pune'),
+    (slug: 'hyderabad', display: 'Hyderabad'),
+    (slug: 'secunderabad', display: 'Hyderabad'),
+    (slug: 'kolkata', display: 'Kolkata'),
+    (slug: 'chennai', display: 'Chennai'),
+    (slug: 'jaipur', display: 'Jaipur'),
+    (slug: 'ahmedabad', display: 'Ahmedabad'),
+    (slug: 'gandhinagar', display: 'Gandhinagar'),
+    (slug: 'chandigarh', display: 'Chandigarh'),
+    (slug: 'mohali', display: 'Mohali'),
+    (slug: 'panchkula', display: 'Panchkula'),
+    (slug: 'lucknow', display: 'Lucknow'),
+    (slug: 'indore', display: 'Indore'),
+    (slug: 'kochi', display: 'Kochi'),
+    (slug: 'panaji', display: 'Panaji'),
+    (slug: 'goa', display: 'Goa'),
+    (slug: 'panipat', display: 'Panipat'),
+    (slug: 'kurukshetra', display: 'Kurukshetra'),
+    (slug: 'ladwa', display: 'Ladwa'),
+  ];
+
+  static final RegExp _nonCityTailRe = RegExp(
+    r'^(?:sector|sec|phase|block|pocket|floor|level|plot|sco|scf|shop|unit|mall|tower|building|road|marg|lane|street|avenue|market|complex|plaza|near|opp|opposite|behind|india|haryana|uttar\s+pradesh|maharashtra|karnataka|tamil\s+nadu|west\s+bengal|telangana|rajasthan|gujarat|punjab|kerala|madhya\s+pradesh|bihar|odisha|assam|uttarakhand|\d)',
+    caseSensitive: false,
+  );
+
+  static String _titleCaseCity(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return cleaned;
+    if (cleaned == cleaned.toLowerCase()) {
+      return cleaned
+          .split(RegExp(r'\s+'))
+          .where((p) => p.isNotEmpty)
+          .map((p) => '${p[0].toUpperCase()}${p.substring(1)}')
+          .join(' ');
+    }
+    return cleaned;
+  }
+
+  /// Infers a venue's actual city/zone (e.g. `"West Delhi"` from `"Janakpuri, West Delhi"`
+  /// or `"Noida"` from `"/ncr/the-barbeque-company-sector-75-noida"`) instead of blindly
+  /// reusing the search query's target city slug.
+  static String inferVenueCity({
+    String? explicitCity,
+    String? area,
+    String? urlSlug,
+    required String fallbackCity,
+  }) {
+    final cleanExplicit = (explicitCity ?? '').trim();
+    if (cleanExplicit.isNotEmpty &&
+        !_genericCityLabels.contains(cleanExplicit.toLowerCase())) {
+      return _titleCaseCity(cleanExplicit);
+    }
+
+    final cleanArea = (area ?? '').trim();
+    if (cleanArea.contains(',')) {
+      final parts = cleanArea
+          .split(',')
+          .map((p) => p.trim())
+          .where((p) => p.isNotEmpty)
+          .toList();
+      if (parts.length >= 2) {
+        final tail = parts.last;
+        final tailLower = tail.toLowerCase();
+        if (!_genericCityLabels.contains(tailLower) &&
+            !_nonCityTailRe.hasMatch(tailLower) &&
+            tail.length >= 3) {
+          return _titleCaseCity(tail);
+        }
+      }
+    }
+
+    final cleanSlug = (urlSlug ?? '')
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    if (cleanSlug.isNotEmpty) {
+      String? bestDisplay;
+      int bestEnd = -1;
+      int bestSlugLen = -1;
+      for (final entry in _citySlugTable) {
+        final m = RegExp('\\b${RegExp.escape(entry.slug)}\\b').allMatches(cleanSlug);
+        for (final match in m) {
+          if (match.end > bestEnd ||
+              (match.end == bestEnd && entry.slug.length > bestSlugLen)) {
+            bestEnd = match.end;
+            bestSlugLen = entry.slug.length;
+            bestDisplay = entry.display;
+          }
+        }
+      }
+      if (bestDisplay != null) return bestDisplay;
+    }
+
+    if (cleanExplicit.isNotEmpty) return _titleCaseCity(cleanExplicit);
+    return _titleCaseCity(fallbackCity);
+  }
+
   static Future<({String citySlug, String? locationSlug})> resolveEazyLocation(
     double lat,
     double lng,

@@ -347,7 +347,13 @@ class RestaurantMerger {
     final resolvedArea = (existing.area == 'Nearby' || existing.area.isEmpty) && incoming.area.isNotEmpty
         ? incoming.area
         : existing.area;
-    final resolvedCity = existing.city.isEmpty && incoming.city.isNotEmpty ? incoming.city : existing.city;
+    final existingCityLow = existing.city.trim().toLowerCase();
+    final incomingCityLow = incoming.city.trim().toLowerCase();
+    const genericCities = {'', 'nearby', 'delhi ncr', 'ncr', 'current location'};
+    final resolvedCity =
+        (genericCities.contains(existingCityLow) && !genericCities.contains(incomingCityLow))
+            ? incoming.city
+            : (existing.city.isEmpty && incoming.city.isNotEmpty ? incoming.city : existing.city);
 
     final mergedTags = <String>{
       ...existing.tags,

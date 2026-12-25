@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/restaurant_deal.dart';
+import '../services/discovery/location_resolver.dart';
 import '../services/discovery/restaurant_merger.dart';
 
 /// Shared display helpers and deal summary banner extracted from
@@ -38,8 +39,18 @@ class RestaurantDisplayHelpers {
     return (title: restaurant.name, otherAliases: restaurant.aliases);
   }
 
-  static String formatDistanceWithCity(double distanceKm, String city, String fallback) {
-    final cleanCity = city.trim();
+  static String formatDistanceWithCity(
+    double distanceKm,
+    String city,
+    String fallback, {
+    String area = '',
+  }) {
+    final inferred = LocationResolver.inferVenueCity(
+      explicitCity: null,
+      area: area,
+      fallbackCity: city,
+    );
+    final cleanCity = inferred.trim();
     if (distanceKm >= 25.0 && cleanCity.isNotEmpty && cleanCity.toLowerCase() != 'nearby') {
       final titledCity = cleanCity
           .split(RegExp(r'\s+'))

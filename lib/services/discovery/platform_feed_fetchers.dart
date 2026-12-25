@@ -375,7 +375,12 @@ class PlatformFeedFetchers {
 
             seenIds.add(resId);
             final location = (item['location'] ?? item['streetAddress'] ?? '').toString().trim();
-            final city = (item['addressLocality'] ?? item['restaurant_region'] ?? loc.cityName).toString().trim();
+            final city = LocationResolver.inferVenueCity(
+              explicitCity: (item['addressLocality'] ?? item['restaurant_region'])?.toString(),
+              area: location,
+              urlSlug: code,
+              fallbackCity: loc.cityName,
+            );
             final rating = (item['user_reviews']?['avg_rating'] as num?)?.toDouble() ?? 4.2;
             final cuisines = (item['cuisines'] ?? '').toString().trim();
 
@@ -877,7 +882,12 @@ class PlatformFeedFetchers {
             name: name,
             cuisine: cuisines.isNotEmpty ? cuisines : 'Multi-Cuisine',
             area: locality.isNotEmpty ? locality : 'Nearby',
-            city: loc.cityName,
+            city: LocationResolver.inferVenueCity(
+              explicitCity: md['city']?.toString(),
+              area: locality,
+              urlSlug: seoUrl,
+              fallbackCity: loc.cityName,
+            ),
             distanceKm: dist,
             lat: rLat,
             lng: rLng,
@@ -1066,7 +1076,11 @@ class PlatformFeedFetchers {
                     name: name,
                     cuisine: cuisines,
                     area: locality.isNotEmpty ? locality : 'Nearby',
-                    city: loc.cityName,
+                    city: LocationResolver.inferVenueCity(
+                      area: locality,
+                      urlSlug: fullUrl,
+                      fallbackCity: loc.cityName,
+                    ),
                     distanceKm: dist,
                     lat: coords.lat,
                     lng: coords.lng,
@@ -1221,10 +1235,16 @@ class PlatformFeedFetchers {
           final hasCoords = LocationResolver.isValidCoord(rLat, rLng);
           if (hasCoords && LocationResolver.calcDistanceKm(searchLat, searchLng, rLat!, rLng!) > 35.0) continue;
 
+          final venueCity = LocationResolver.inferVenueCity(
+            explicitCity: md['city']?.toString(),
+            area: areaText,
+            urlSlug: seoUrl,
+            fallbackCity: loc.cityName,
+          );
           if (!LocationResolver.matchesLocationHint(
             locationHint: hint,
             area: areaText,
-            city: loc.cityName,
+            city: venueCity,
             urlSlug: seoUrl,
             lat: rLat,
             lng: rLng,
@@ -1267,8 +1287,8 @@ class PlatformFeedFetchers {
             id: cardId,
             name: name,
             cuisine: cuisines.isNotEmpty ? cuisines : 'Dining & Cafe',
-            area: areaText.isNotEmpty ? areaText : loc.cityName,
-            city: loc.cityName,
+            area: areaText.isNotEmpty ? areaText : venueCity,
+            city: venueCity,
             distanceKm: distKm,
             lat: hasCoords ? rLat : null,
             lng: hasCoords ? rLng : null,
@@ -1285,7 +1305,6 @@ class PlatformFeedFetchers {
               if (wPct > 0) 'Walk-in',
               if (bPct > 0) 'Pre-book',
               'District',
-              if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
               if (cuisines.toLowerCase().contains('pure veg')) 'Pure Veg',
               if (cuisines.toLowerCase().contains('jain')) 'Jain Options Available',
               if (openInfo.isOpenNow == true) openInfo.statusTag ?? 'Open Now',
@@ -1387,7 +1406,12 @@ class PlatformFeedFetchers {
           if (hasCoords && LocationResolver.calcDistanceKm(searchLat, searchLng, rLat!, rLng!) > 35.0) continue;
 
           final areaStr = (it['location'] ?? it['restaurant_area'] ?? '').toString().trim();
-          final cityStr = (it['restaurant_city'] ?? it['restaurant_region'] ?? loc.cityName).toString().trim();
+          final cityStr = LocationResolver.inferVenueCity(
+            explicitCity: (it['restaurant_city'] ?? it['restaurant_region'])?.toString(),
+            area: areaStr,
+            urlSlug: code,
+            fallbackCity: loc.cityName,
+          );
           if (!LocationResolver.matchesLocationHint(
             locationHint: hint,
             area: areaStr,
@@ -1426,13 +1450,12 @@ class PlatformFeedFetchers {
           final cuisines = (it['cuisines'] ?? 'Multi-Cuisine').toString().trim();
           final rating = (it['user_reviews']?['avg_rating'] as num?)?.toDouble() ?? (it['rating'] as num?)?.toDouble() ?? 4.3;
           final ezPhotos = extractImageUrls(it['image']);
-          final matchedByName = nameMatches(name);
 
           out.add(Restaurant(
             id: cardId,
             name: name,
             cuisine: cuisines.isNotEmpty ? cuisines : 'Multi-Cuisine',
-            area: areaStr.isNotEmpty ? areaStr : loc.cityName,
+            area: areaStr.isNotEmpty ? areaStr : cityStr,
             city: cityStr,
             distanceKm: distKm,
             lat: hasCoords ? rLat : null,
@@ -1449,7 +1472,6 @@ class PlatformFeedFetchers {
               if (ezWalkinPct > 0) 'Walk-in',
               if (ezBookingPct > 0) 'Pre-book',
               'EazyDiner',
-              if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
               if (it['is_prime'] == true) 'Prime',
               if (it['is_veg'] == true || cuisines.toLowerCase().contains('pure veg')) 'Pure Veg',
               if (cuisines.toLowerCase().contains('jain')) 'Jain Options Available',
@@ -1544,7 +1566,12 @@ class PlatformFeedFetchers {
 
             final rawLocVal = (s['locality_info']?['value'] ?? '').toString().trim();
             final areaClean = rawLocVal.replaceFirst(RegExp(r'^[\d.]+\s*(?:km|m),?\s*', caseSensitive: false), '').trim();
-            final cityStr = (mObj?['city'] ?? loc.cityName).toString();
+            final cityStr = LocationResolver.inferVenueCity(
+              explicitCity: mObj?['city']?.toString(),
+              area: areaClean,
+              urlSlug: (s['url'] ?? '').toString(),
+              fallbackCity: loc.cityName,
+            );
 
             if (!LocationResolver.matchesLocationHint(
               locationHint: hint,
@@ -1611,7 +1638,6 @@ class PlatformFeedFetchers {
                 if (!isVoucherSearch && mpPct > 0) 'Walk-in',
                 if (isVoucherSearch && mpPct > 0) 'Voucher Deals',
                 'Magicpin',
-                if (!matchedByName && normNameQ.isNotEmpty) 'Menu match: $nameQuery',
                 if (isPureVeg) 'Pure Veg',
                 if (hasJain) 'Jain Options Available',
               ],
@@ -1794,7 +1820,11 @@ class PlatformFeedFetchers {
               name: parsedOffers.name ?? cand.name,
               cuisine: cand.cuisines.isNotEmpty ? cand.cuisines : 'Dining',
               area: cand.area.isNotEmpty ? cand.area : loc.cityName,
-              city: cand.city,
+              city: LocationResolver.inferVenueCity(
+                area: cand.area,
+                urlSlug: '$finalUrl ${cand.city}',
+                fallbackCity: loc.cityName,
+              ),
               distanceKm: distKm,
               lat: parsedOffers.lat,
               lng: parsedOffers.lng,
@@ -1917,7 +1947,12 @@ class PlatformFeedFetchers {
           name: name,
           cuisine: cuisines.isNotEmpty ? cuisines : 'Pure Veg',
           area: areaText,
-          city: loc.cityName,
+          city: LocationResolver.inferVenueCity(
+            explicitCity: md['city']?.toString(),
+            area: areaText,
+            urlSlug: seoUrl,
+            fallbackCity: loc.cityName,
+          ),
           distanceKm: distKm,
           lat: hasCoords ? rLat : null,
           lng: hasCoords ? rLng : null,
@@ -1997,7 +2032,12 @@ class PlatformFeedFetchers {
               name: name,
               cuisine: 'Pure Veg Dining',
               area: (mObj?['address'] ?? loc.cityName).toString(),
-              city: loc.cityName,
+              city: LocationResolver.inferVenueCity(
+                explicitCity: mObj?['city']?.toString(),
+                area: (mObj?['address'] ?? '').toString(),
+                urlSlug: (s['url'] ?? '').toString(),
+                fallbackCity: loc.cityName,
+              ),
               distanceKm: distKm,
               lat: hasCoords ? rLat : null,
               lng: hasCoords ? rLng : null,

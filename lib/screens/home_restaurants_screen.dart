@@ -2501,6 +2501,7 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
                                     restaurant.distanceKm,
                                     restaurant.city,
                                     _formatDistance(restaurant.distanceKm),
+                                    area: restaurant.area,
                                   ),
                                   style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
                                 ),
