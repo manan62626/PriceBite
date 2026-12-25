@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'account_storage_service.dart';
 import 'offer_service.dart';
@@ -420,6 +420,12 @@ class PlatformSessionService {
   static bool _hostMatchesSuffix(String host, String allowed) =>
       host == allowed || host.endsWith('.$allowed');
 
+  /// Returns the owned root domains for [platformKey] (used for allowlisting and cookie clearing).
+  static List<String> allowedHostsFor(String platformKey) =>
+      List.unmodifiable(_platformAllowedHosts[normalizeKey(platformKey)] ?? const []);
+
+  static const MethodChannel _sessionChannel = MethodChannel('com.pricebite/share_receiver');
+
   /// Restricts logged-in platform WebViews strictly to the platform's own domains
   /// plus trusted Indian payment/3DS/auth hosts (sending everything else to the system browser).
   static bool isAllowedPlatformHost(String platformKey, Uri uri) {
@@ -545,10 +551,21 @@ class PlatformSessionService {
     } else if (key == 'eazydiner' && settings.hasEazyDinerPrime) {
       settings.hasEazyDinerPrime = false;
       changed = true;
+    } else if (key == 'magicpin' && settings.hasMagicPro) {
+      settings.hasMagicPro = false;
+      changed = true;
     }
     if (changed) {
       await offerService.saveSettings(settings);
     }
+
+    final hasOtherConnected = accounts.values.any((a) => a.isLoggedIn);
+    try {
+      await _sessionChannel.invokeMethod('clearDomainCookies', {
+        'domains': allowedHostsFor(key),
+        'clearAllIfEmpty': !hasOtherConnected,
+      });
+    } catch (_) {}
   }
 
   static const String domainStorageResetJs = PlatformJsScripts.domainStorageResetJs;

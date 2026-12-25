@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -2277,6 +2278,57 @@ void main() {
       expect(find.text('Refresh Bistro'), findsOneWidget);
       expect(find.textContaining('4.6'), findsOneWidget);
       expect(find.textContaining('1450'), findsOneWidget);
+    });
+
+    test('disconnectPlatform invokes per-domain cookie clearing without wiping other platforms', () async {
+      final calls = <MethodCall>[];
+      const channel = MethodChannel('com.pricebite/share_receiver');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final offerService = OfferService();
+      final s = await offerService.loadSettings();
+      s.hasMagicPro = true;
+      s.hasSwiggyOne = true;
+      await offerService.saveSettings(s);
+
+      await AccountStorageService.updateAccountLogin(
+        platformKey: 'magicpin',
+        isLoggedIn: true,
+        userName: 'Tester',
+        credits: 200,
+      );
+      await AccountStorageService.updateAccountLogin(
+        platformKey: 'swiggy',
+        isLoggedIn: true,
+        userName: 'Tester',
+        credits: 100,
+      );
+
+      // Disconnecting Magicpin while Swiggy stays connected -> scoped domains only, clearAllIfEmpty = false
+      await PlatformSessionService.disconnectPlatform('magicpin');
+      expect((await offerService.loadSettings()).hasMagicPro, isFalse);
+      expect((await offerService.loadSettings()).hasSwiggyOne, isTrue);
+      expect(calls.length, equals(1));
+      expect(calls.first.method, equals('clearDomainCookies'));
+      final args1 = Map<String, dynamic>.from(calls.first.arguments as Map);
+      expect(args1['domains'], equals(['magicpin.in']));
+      expect(args1['clearAllIfEmpty'], isFalse);
+
+      // Disconnecting last connected platform (Swiggy) -> clearAllIfEmpty = true
+      await PlatformSessionService.disconnectPlatform('swiggy');
+      expect((await offerService.loadSettings()).hasSwiggyOne, isFalse);
+      expect(calls.length, equals(2));
+      final args2 = Map<String, dynamic>.from(calls.last.arguments as Map);
+      expect(args2['domains'], equals(['swiggy.com']));
+      expect(args2['clearAllIfEmpty'], isTrue);
     });
   });
 }

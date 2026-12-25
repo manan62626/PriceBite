@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -113,6 +115,51 @@ class MainActivity : FlutterActivity() {
                                 result.success(false)
                             }
                         }
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "clearDomainCookies" -> {
+                    val domains = call.argument<List<String>>("domains") ?: emptyList()
+                    val clearAllIfEmpty = call.argument<Boolean>("clearAllIfEmpty") ?: false
+                    try {
+                        val cm = CookieManager.getInstance()
+                        val storage = WebStorage.getInstance()
+                        if (clearAllIfEmpty) {
+                            cm.removeAllCookies(null)
+                            cm.flush()
+                            storage.deleteAllData()
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        var clearedCount = 0
+                        for (rawDomain in domains) {
+                            val d = rawDomain.trim().lowercase()
+                            if (d.isEmpty()) continue
+                            val origins = listOf("https://$d", "https://www.$d", "http://$d", "http://www.$d")
+                            val cookieNames = mutableSetOf<String>()
+                            for (origin in origins) {
+                                storage.deleteOrigin(origin)
+                                val cookieStr = cm.getCookie(origin) ?: continue
+                                for (part in cookieStr.split(";")) {
+                                    val name = part.substringBefore("=").trim()
+                                    if (name.isNotEmpty()) cookieNames.add(name)
+                                }
+                            }
+                            for (name in cookieNames) {
+                                val expiry = "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                                for (origin in origins) {
+                                    cm.setCookie(origin, "$name=; $expiry; Path=/")
+                                    cm.setCookie(origin, "$name=; $expiry; Path=/; Secure")
+                                    cm.setCookie(origin, "$name=; $expiry; Path=/; Domain=$d")
+                                    cm.setCookie(origin, "$name=; $expiry; Path=/; Domain=.$d")
+                                    cm.setCookie(origin, "$name=; $expiry; Path=/; Domain=.$d; Secure")
+                                }
+                                clearedCount++
+                            }
+                        }
+                        cm.flush()
+                        result.success(clearedCount)
                     } catch (_: Exception) {
                         result.success(false)
                     }
