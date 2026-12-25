@@ -188,7 +188,10 @@ class _MainNavigationScaffoldState extends State<MainNavigationScaffold> {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            content: Text(msg),
+            content: Text(
+              msg,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+            ),
             duration: const Duration(seconds: 3),
             behavior: SnackBarBehavior.floating,
             backgroundColor: const Color(0xFF0D8F4F),

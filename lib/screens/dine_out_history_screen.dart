@@ -232,7 +232,15 @@ class _DineOutHistoryScreenState extends State<DineOutHistoryScreen> {
                                   Padding(
                                     padding: const EdgeInsets.only(top: 100),
                                     child: Center(
-                                      child: Text('No results for "${_searchController.text}"'),
+                                      child: Text(
+                                        _searchController.text.trim().isNotEmpty
+                                            ? 'No results for "${_searchController.text.trim()}"'
+                                            : switch (_modeFilter) {
+                                                _HistoryModeFilter.walkin => 'No Walk-in comparisons yet',
+                                                _HistoryModeFilter.prebook => 'No Pre-book comparisons yet',
+                                                _HistoryModeFilter.all => 'No saved comparisons yet',
+                                              },
+                                      ),
                                     ),
                                   ),
                                 ],

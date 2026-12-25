@@ -594,7 +594,10 @@ class _HomeRestaurantsScreenState extends State<HomeRestaurantsScreen> {
       _searchController.clear();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('🔗 Linked ${link.site.label} for $name! Opening comparison...'),
+          content: Text(
+            '🔗 Linked ${link.site.label} for $name! Opening comparison...',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
           backgroundColor: const Color(0xFF0D8F4F),
           behavior: SnackBarBehavior.floating,
         ),

@@ -1811,6 +1811,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Walkin Bistro'), findsOneWidget);
       expect(find.text('Prebook Lounge'), findsNothing);
+
+      // Verify empty filter text never shows 'No results for ""'
+      await tester.enterText(find.byType(TextField), '');
+      await svc.deleteDineOutComparison('w_1');
+      await tester.pumpWidget(const MaterialApp(home: DineOutHistoryScreen(storageService: svc)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Walk-in'));
+      await tester.pumpAndSettle();
+      expect(find.text('No Walk-in comparisons yet'), findsOneWidget);
+      expect(find.text('No results for ""'), findsNothing);
     });
 
     test('Verifier signature ignores bill in Pre-book, respects retryNonce, and OfferService prunes stale cache', () async {

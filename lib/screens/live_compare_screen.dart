@@ -1722,7 +1722,10 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         const SnackBar(
-          content: Text('Comparison saved to History'),
+          content: Text(
+            'Comparison saved to History',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+          ),
           duration: Duration(seconds: 2),
           behavior: SnackBarBehavior.floating,
           backgroundColor: Color(0xFF0D8F4F),
@@ -1796,7 +1799,10 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
-            content: Text(msg),
+            content: Text(
+              msg,
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+            ),
             backgroundColor: const Color(0xFF0D8F4F),
             behavior: SnackBarBehavior.floating,
           ),
