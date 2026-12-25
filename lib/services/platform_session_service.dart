@@ -746,16 +746,16 @@ class PlatformSessionService {
 '''
         r'''
         try {
-          var clickMatching = function(re) {
-            var els = document.querySelectorAll('button, a, [role="button"], [role="tab"], li');
-            for (var i = 0; i < els.length; i++) {
-              var txt = (els[i].innerText || els[i].getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-              if (txt && txt.length < 60 && re.test(txt)) {
-                els[i].click();
-                return true;
-              }
-            }
-            return false;
+          var pressEl = function(el) {
+            if (!el) return;
+            try { el.scrollIntoView && el.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+            var opts = { bubbles: true, cancelable: true, view: window, button: 0 };
+            try { el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch (_) {}
+            try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (_) {}
+            try { el.focus && el.focus(); } catch (_) {}
+            try { el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'touch', isPrimary: true }, opts))); } catch (_) {}
+            try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (_) {}
+            try { el.click(); } catch (_) {}
           };
 
           if (key === 'district') {
@@ -776,7 +776,7 @@ class PlatformSessionService {
                 if (bookAnchor) {
                   window.__pbDistBookTs = Date.now();
                   bookAnchor.removeAttribute('target');
-                  bookAnchor.click();
+                  pressEl(bookAnchor);
                 } else {
                   var interactiveEls = document.querySelectorAll('button, a, [role="button"], [data-role="button"]');
                   var exactBtn = null;
@@ -797,7 +797,7 @@ class PlatformSessionService {
                   if (targetBtn) {
                     window.__pbDistBookTs = Date.now();
                     targetBtn.removeAttribute && targetBtn.removeAttribute('target');
-                    targetBtn.click();
+                    pressEl(targetBtn);
                   }
                 }
               }
@@ -817,7 +817,7 @@ class PlatformSessionService {
                   if (mTxt === targetSlot) {
                     var cls = String(mealBtns[mi].className || '');
                     if (cls.indexOf('surface-selection') === -1) {
-                      mealBtns[mi].click();
+                      pressEl(mealBtns[mi]);
                     }
                     break;
                   }
@@ -833,29 +833,29 @@ class PlatformSessionService {
                 if (trigger) {
                   var menuItems = document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menuitem"]');
                   if (menuItems.length === 0) {
-                    var alreadyExpanded = trigger.getAttribute('aria-expanded') === 'true';
+                    var alreadyExpanded = trigger.getAttribute('aria-expanded') === 'true' || trigger.getAttribute('data-state') === 'open';
                     var canOpenMenu = !window.__pbDistMenuTs || (Date.now() - window.__pbDistMenuTs > 1200);
                     if (!alreadyExpanded && canOpenMenu) {
                       window.__pbDistMenuTs = Date.now();
-                      trigger.click();
+                      pressEl(trigger);
                       setTimeout(function() {
                         var items = document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menuitem"]');
                         for (var oi = 0; oi < items.length; oi++) {
                           var oTxt = (items[oi].innerText || '').replace(/\s+/g, ' ').trim();
                           if (dateRe.test(oTxt)) {
-                            items[oi].click();
+                            pressEl(items[oi]);
                             window.__pbDistDatePicked = targetDateIso;
                             setTimeout(selectMealTab, 350);
                             break;
                           }
                         }
-                      }, 180);
+                      }, 220);
                     }
                   } else {
                     for (var oi2 = 0; oi2 < menuItems.length; oi2++) {
                       var oTxt2 = (menuItems[oi2].innerText || '').replace(/\s+/g, ' ').trim();
                       if (dateRe.test(oTxt2)) {
-                        menuItems[oi2].click();
+                        pressEl(menuItems[oi2]);
                         window.__pbDistDatePicked = targetDateIso;
                         setTimeout(selectMealTab, 350);
                         break;

@@ -155,6 +155,7 @@ class BackgroundVenueWebVerifier extends StatefulWidget {
   final int guests;
   final BookingSlot bookingSlot;
   final void Function(String platformKey, WebVenueLiveState state) onVenueVerified;
+  final ValueChanged<String>? onVenueTimedOut;
 
   const BackgroundVenueWebVerifier({
     super.key,
@@ -166,6 +167,7 @@ class BackgroundVenueWebVerifier extends StatefulWidget {
     this.guests = 2,
     this.bookingSlot = BookingSlot.all,
     required this.onVenueVerified,
+    this.onVenueTimedOut,
   });
 
   @override
@@ -179,6 +181,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
   final Map<String, WebVenueLiveState> _lastLoadedStates = {};
   final Set<String> _completedKeys = {};
   final Map<String, Timer> _timers = {};
+  final Map<String, Timer> _fallbackStartTimers = {};
   bool _disposed = false;
 
   @override
@@ -215,6 +218,10 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
       t.cancel();
     }
     _timers.clear();
+    for (final t in _fallbackStartTimers.values) {
+      t.cancel();
+    }
+    _fallbackStartTimers.clear();
     super.dispose();
   }
 
@@ -222,6 +229,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
     if (_disposed || !mounted || _completedKeys.contains(key) || _activeSignatures[key] != sig) {
       return;
     }
+    WebVenueLiveState? state;
     try {
       // Step 1: advance from restaurant home page to the live payment or booking date/slot page.
       if (!widget.isBooking && widget.billAmount > 0 && attempt <= 1 && key != 'district') {
@@ -231,33 +239,45 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
           allowAutoClick: true,
         );
         if (prefillJs.isNotEmpty) {
-          await ctrl.runJavaScript(prefillJs);
+          try {
+            await ctrl.runJavaScript(prefillJs);
+          } catch (_) {}
           await Future.delayed(const Duration(milliseconds: 900));
         }
-      } else if (widget.isBooking && attempt <= 5 && key == 'district') {
-        await ctrl.runJavaScript(
-          PlatformSessionService.buildBookingNavigateScript(
+      } else if (widget.isBooking && attempt <= 7 && key == 'district') {
+        try {
+          await ctrl.runJavaScript(
+            PlatformSessionService.buildBookingNavigateScript(
+              key,
+              targetDateIso: _dateIso,
+              guests: widget.guests,
+              targetSlot: widget.bookingSlot.name,
+            ),
+          );
+        } catch (_) {}
+        await Future.delayed(const Duration(milliseconds: 700));
+      }
+
+      if (_disposed || !mounted || _completedKeys.contains(key) || _activeSignatures[key] != sig) {
+        return;
+      }
+
+      try {
+        final raw = await ctrl.runJavaScriptReturningResult(
+          PlatformSessionService.buildVenueInspectionScript(
             key,
+            isBooking: widget.isBooking,
+            hasSwiggyOne: widget.hasSwiggyOne,
+            billAmount: widget.billAmount,
             targetDateIso: _dateIso,
             guests: widget.guests,
             targetSlot: widget.bookingSlot.name,
           ),
         );
-        await Future.delayed(const Duration(milliseconds: 600));
+        state = PlatformSessionService.parseVenueInspectionResult(key, raw);
+      } catch (_) {
+        state = null;
       }
-
-      final raw = await ctrl.runJavaScriptReturningResult(
-        PlatformSessionService.buildVenueInspectionScript(
-          key,
-          isBooking: widget.isBooking,
-          hasSwiggyOne: widget.hasSwiggyOne,
-          billAmount: widget.billAmount,
-          targetDateIso: _dateIso,
-          guests: widget.guests,
-          targetSlot: widget.bookingSlot.name,
-        ),
-      );
-      final state = PlatformSessionService.parseVenueInspectionResult(key, raw);
       if (_disposed || !mounted || _activeSignatures[key] != sig) return;
       if (state != null && state.loaded) {
         _lastLoadedStates[key] = state;
@@ -279,6 +299,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
         _runningInspectSigs.remove(key);
         _lastLoadedStates.remove(key);
         _timers.remove(key)?.cancel();
+        _fallbackStartTimers.remove(key)?.cancel();
         widget.onVenueVerified(key, state);
         if (mounted) {
           setState(() => _controllers.remove(key));
@@ -298,7 +319,22 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
         _runningInspectSigs.remove(key);
         _lastLoadedStates.remove(key);
         _timers.remove(key)?.cancel();
+        _fallbackStartTimers.remove(key)?.cancel();
         widget.onVenueVerified(key, state);
+        if (mounted) {
+          setState(() => _controllers.remove(key));
+        }
+      } else {
+        final fallback = _lastLoadedStates.remove(key);
+        _completedKeys.add(key);
+        _runningInspectSigs.remove(key);
+        _timers.remove(key)?.cancel();
+        _fallbackStartTimers.remove(key)?.cancel();
+        if (fallback != null) {
+          widget.onVenueVerified(key, fallback);
+        } else {
+          widget.onVenueTimedOut?.call(key);
+        }
         if (mounted) {
           setState(() => _controllers.remove(key));
         }
@@ -319,6 +355,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
       }
 
       _timers.remove(key)?.cancel();
+      _fallbackStartTimers.remove(key)?.cancel();
       _completedKeys.remove(key);
       _controllers.remove(key);
       _runningInspectSigs.remove(key);
@@ -339,6 +376,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
               return NavigationDecision.navigate;
             },
             onPageFinished: (_) async {
+              _fallbackStartTimers.remove(key)?.cancel();
               if (_runningInspectSigs[key] == sig || _completedKeys.contains(key)) return;
               _runningInspectSigs[key] = sig;
               await Future.delayed(const Duration(milliseconds: 700));
@@ -349,13 +387,23 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
         ..loadRequest(Uri.parse(url));
 
       _controllers[key] = ctrl;
-      _timers[key] = Timer(Duration(seconds: (widget.isBooking && key == 'district') ? 24 : 14), () {
+      // Start polling even if heavy trackers/analytics prevent onPageFinished from firing.
+      _fallbackStartTimers[key] = Timer(const Duration(seconds: 5), () {
+        if (_disposed || !mounted || _activeSignatures[key] != sig) return;
+        if (_runningInspectSigs[key] == sig || _completedKeys.contains(key)) return;
+        _runningInspectSigs[key] = sig;
+        unawaited(_inspectCtrl(key, sig, ctrl, 0));
+      });
+      _timers[key] = Timer(Duration(seconds: (widget.isBooking && key == 'district') ? 26 : 14), () {
         if (_disposed || !mounted) return;
         _completedKeys.add(key);
         _runningInspectSigs.remove(key);
+        _fallbackStartTimers.remove(key)?.cancel();
         final fallback = _lastLoadedStates.remove(key);
         if (fallback != null) {
           widget.onVenueVerified(key, fallback);
+        } else {
+          widget.onVenueTimedOut?.call(key);
         }
         setState(() => _controllers.remove(key));
       });
@@ -384,6 +432,7 @@ class _BackgroundVenueWebVerifierState extends State<BackgroundVenueWebVerifier>
                 child: Stack(
                   children: _controllers.entries
                       .map((e) => SizedBox(
+                            key: ValueKey('${e.key}|${_activeSignatures[e.key] ?? ""}'),
                             width: 390,
                             height: 844,
                             child: WebViewWidget(controller: e.value),

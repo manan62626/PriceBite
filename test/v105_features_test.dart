@@ -1601,6 +1601,7 @@ void main() {
       expect(navJs, contains('role="menuitem"'));
       expect(navJs, contains('#tr-mealtime-section [role="button"]'));
       expect(navJs, contains('[data-role="button"]'));
+      expect(navJs, contains('pointerdown'));
       expect(navJs, isNot(contains('location.assign')));
       expect(navJs, contains('0?'));
 

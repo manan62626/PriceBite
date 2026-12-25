@@ -87,6 +87,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   Wallet? _cachedWallet;
   Map<String, String> _verifierUrls = {};
   final Map<String, WebVenueLiveState> _webVenueStates = {};
+  final Set<String> _timedOutVerifierKeys = {};
   Mode? _lastVerifierMode;
   bool _isLoading = false;
   bool _hasFetched = false;
@@ -1117,6 +1118,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       }
       if (_mode == Mode.booking) {
         _webVenueStates.clear();
+        _timedOutVerifierKeys.clear();
       }
       _hasFetched = false;
     });
@@ -1125,6 +1127,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
 
   void _onVenueVerified(String platformKey, WebVenueLiveState state) {
     if (!mounted) return;
+    _timedOutVerifierKeys.remove(platformKey);
     _webVenueStates[platformKey] = state;
     final site = Site.values.cast<Site?>().firstWhere(
           (s) => s?.name == platformKey,
@@ -1139,6 +1142,11 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       ));
     }
     setState(_recomputeEffectiveQuotes);
+  }
+
+  void _onVenueTimedOut(String platformKey) {
+    if (!mounted) return;
+    setState(() => _timedOutVerifierKeys.add(platformKey));
   }
 
   Future<void> _fetchQuotes() async {
@@ -1185,6 +1193,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                 _webVenueStates.remove(e.key);
               }
             }
+            _timedOutVerifierKeys.clear();
             _lastVerifierMode = _mode;
           }
           _cachedSettings = effectiveSettings;
@@ -1875,6 +1884,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                     _bookingSlot = slot;
                     if (_mode == Mode.booking) {
                       _webVenueStates.clear();
+                      _timedOutVerifierKeys.clear();
                     }
                     _hasFetched = false;
                   });
@@ -1904,6 +1914,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               guests: _guests,
               bookingSlot: _bookingSlot,
               onVenueVerified: _onVenueVerified,
+              onVenueTimedOut: _onVenueTimedOut,
             ),
         ],
       ),
@@ -1983,7 +1994,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     final validQuotes = _quotes.where((q) => q.quote != null).toList();
     final failedQuotes = _quotes.where((q) => q.quote == null).toList();
     final pendingVerify = _verifierUrls.keys
-        .where((k) => _webVenueStates[k]?.loaded != true)
+        .where((k) =>
+            _webVenueStates[k]?.loaded != true &&
+            !_timedOutVerifierKeys.contains(k))
         .length;
 
     return ListView(
