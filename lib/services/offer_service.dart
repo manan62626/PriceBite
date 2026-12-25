@@ -41,6 +41,10 @@ class OfferService {
 
   final OfferRepo _repo = OfferRepo();
 
+  /// Returns the cached fetch timestamp for [link] if still fresh in memory.
+  DateTime? lastCachedAt(PlatformLink link, {DateTime? now}) =>
+      _repo.lastCachedAt(link, now: now);
+
   Future<Settings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final savedCards = await AccountStorageService.loadUserBankCards();
@@ -461,26 +465,46 @@ class OfferService {
         maxDistKm: maxDistKm,
       );
 
-  Future<Map<Site, ({PageOffers? page, String? error})>> fetchOffers(
+  Future<Map<Site, ({PageOffers? page, String? error, DateTime? fetchedAt, bool fromCache})>>
+      fetchOffersWithMeta(
     String restaurantId, {
     bool forceRefresh = false,
     DateTime? targetDate,
   }) async {
     final links = await loadLinks(restaurantId);
-    final results = <Site, ({PageOffers? page, String? error})>{};
+    final results =
+        <Site, ({PageOffers? page, String? error, DateTime? fetchedAt, bool fromCache})>{};
 
     await Future.wait(links.map((link) async {
       try {
-        final page = await _repo.load(link, force: forceRefresh, now: targetDate);
-        results[link.site] = (page: page, error: null);
+        final meta = await _repo.loadWithMeta(link, force: forceRefresh, now: targetDate);
+        results[link.site] = (
+          page: meta.page,
+          error: null,
+          fetchedAt: meta.fetchedAt,
+          fromCache: meta.fromCache,
+        );
       } on FetchError catch (e) {
-        results[link.site] = (page: null, error: e.msg);
+        results[link.site] = (page: null, error: e.msg, fetchedAt: null, fromCache: false);
       } catch (e) {
-        results[link.site] = (page: null, error: e.toString());
+        results[link.site] = (page: null, error: e.toString(), fetchedAt: null, fromCache: false);
       }
     }));
 
     return results;
+  }
+
+  Future<Map<Site, ({PageOffers? page, String? error})>> fetchOffers(
+    String restaurantId, {
+    bool forceRefresh = false,
+    DateTime? targetDate,
+  }) async {
+    final meta = await fetchOffersWithMeta(
+      restaurantId,
+      forceRefresh: forceRefresh,
+      targetDate: targetDate,
+    );
+    return meta.map((site, entry) => MapEntry(site, (page: entry.page, error: entry.error)));
   }
 
   static PageOffers standardOffersForSite(
@@ -501,13 +525,15 @@ class OfferService {
       );
 
   /// Returns ranked quotes together with the already-loaded settings, wallet, links,
-  /// and custom discounts so callers avoid redundant SharedPreferences reads.
+  /// custom discounts, and cache freshness metadata so callers avoid redundant reads.
   Future<({
     List<QuoteResult> quotes,
     Settings settings,
     Wallet wallet,
     List<PlatformLink> links,
     Map<String, double> customDiscounts,
+    Set<Site> cachedSites,
+    Map<Site, DateTime> fetchedAtBySite,
   })> getRankedQuotesBundle({
     required String restaurantId,
     required double bill,
@@ -689,14 +715,22 @@ class OfferService {
     final results = <QuoteResult>[];
 
     final offerMap = links.isNotEmpty
-        ? await fetchOffers(restaurantId, forceRefresh: forceRefresh, targetDate: effectiveDate)
-        : <Site, ({PageOffers? page, String? error})>{};
+        ? await fetchOffersWithMeta(
+            restaurantId,
+            forceRefresh: forceRefresh,
+            targetDate: effectiveDate,
+          )
+        : <Site, ({PageOffers? page, String? error, DateTime? fetchedAt, bool fromCache})>{};
 
+    final cachedSites = <Site>{};
+    final fetchedAtBySite = <Site, DateTime>{};
     bool linksPurged = false;
 
     for (final site in Site.values) {
       final fetched = offerMap[site];
       if (fetched != null && fetched.page != null) {
+        if (fetched.fromCache) cachedSites.add(site);
+        if (fetched.fetchedAt != null) fetchedAtBySite[site] = fetched.fetchedAt!;
         final qr = quoteFor(
           page: fetched.page!,
           mode: mode,
@@ -813,6 +847,8 @@ class OfferService {
       wallet: wallet,
       links: links,
       customDiscounts: customDiscounts,
+      cachedSites: cachedSites,
+      fetchedAtBySite: fetchedAtBySite,
     );
   }
 

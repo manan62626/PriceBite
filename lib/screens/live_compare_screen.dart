@@ -28,6 +28,8 @@ import '../widgets/compare_venue_header.dart';
 import '../widgets/photo_gallery_viewer.dart';
 import 'connected_accounts_screen.dart';
 
+enum _QuoteSortMode { payNow, effective }
+
 class LiveCompareScreen extends StatefulWidget {
   final String restaurantId;
   final String restaurantName;
@@ -79,6 +81,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   late final TextEditingController _billController;
 
   Mode _mode = Mode.walkin;
+  _QuoteSortMode _sortMode = _QuoteSortMode.payNow;
   late DateTime _selectedDate;
   late BookingSlot _bookingSlot;
   List<QuoteResult> _baseQuotes = [];
@@ -90,6 +93,10 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   final Set<String> _timedOutVerifierKeys = {};
   final Map<String, int> _verifierRetryNonces = {};
   final Set<String> _savedSnapshotKeys = {};
+  Set<Site> _cachedSites = {};
+  Map<Site, DateTime> _siteFetchedAt = {};
+  final Map<String, DateTime> _webVerifiedAt = {};
+  DateTime? _lastCheckedAt;
   int _fetchSeq = 0;
   Mode? _lastVerifierMode;
   bool _isLoading = false;
@@ -1017,6 +1024,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     return res;
   }
 
+  double _sortMetric(Quote q) =>
+      _sortMode == _QuoteSortMode.effective ? q.effectiveCost : q.payNow;
+
   void _recomputeEffectiveQuotes() {
     final bill = double.tryParse(_billController.text) ?? 0.0;
     final settings = _cachedSettings;
@@ -1032,6 +1042,8 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
 
     updated.sort((a, b) {
       if (a.quote != null && b.quote != null) {
+        final cmp = _sortMetric(a.quote!).compareTo(_sortMetric(b.quote!));
+        if (cmp != 0) return cmp;
         return a.quote!.payNow.compareTo(b.quote!.payNow);
       }
       if (a.quote != null) return -1;
@@ -1096,12 +1108,12 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         now: _selectedDate,
         capMagicPayByBalance: _isMagicpinConnected,
       ).quote;
-      if (q != null && (bestOpp == null || q.payNow < bestOpp.payNow)) {
+      if (q != null && (bestOpp == null || _sortMetric(q) < _sortMetric(bestOpp))) {
         bestOpp = q;
       }
     }
-    if (bestOpp != null && (currentWinner.payNow - bestOpp.payNow) >= 25.0) {
-      final diff = (currentWinner.payNow - bestOpp.payNow).round();
+    if (bestOpp != null && (_sortMetric(currentWinner) - _sortMetric(bestOpp)) >= 25.0) {
+      final diff = (_sortMetric(currentWinner) - _sortMetric(bestOpp)).round();
       final modeLabel = oppMode == Mode.booking ? 'Pre-book' : 'Walk-in';
       _crossModeTarget = oppMode;
       _crossModeHint = '$modeLabel saves ₹$diff more here (${_styles[bestOpp.site]!.name})';
@@ -1132,6 +1144,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     if (!mounted) return;
     _timedOutVerifierKeys.remove(platformKey);
     _webVenueStates[platformKey] = state;
+    final now = DateTime.now();
+    _webVerifiedAt[platformKey] = now;
+    _lastCheckedAt = now;
     final site = Site.values.cast<Site?>().firstWhere(
           (s) => s?.name == platformKey,
           orElse: () => null,
@@ -1162,7 +1177,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     });
   }
 
-  Future<void> _fetchQuotes() async {
+  Future<void> _fetchQuotes({bool forceRefresh = false}) async {
     final bill = double.tryParse(_billController.text) ?? 0.0;
     if (bill <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1184,6 +1199,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         splitCount: 1,
         guests: _guests,
         mode: _mode,
+        forceRefresh: forceRefresh,
         restaurantName: widget.restaurantName,
         lat: coords?.lat ?? _resolvedLat,
         lng: coords?.lng ?? _resolvedLng,
@@ -1202,6 +1218,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             for (final e in urls.entries) {
               if (_verifierUrls[e.key] != e.value) {
                 _webVenueStates.remove(e.key);
+                _webVerifiedAt.remove(e.key);
               }
             }
             _timedOutVerifierKeys.clear();
@@ -1210,6 +1227,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
           _cachedSettings = effectiveSettings;
           _cachedWallet = bundle.wallet;
           _cachedCustomDiscounts = bundle.customDiscounts;
+          _cachedSites = bundle.cachedSites;
+          _siteFetchedAt = bundle.fetchedAtBySite;
+          _lastCheckedAt = DateTime.now();
           _baseQuotes = bundle.quotes;
           _verifierUrls = urls;
           _recomputeEffectiveQuotes();
@@ -1228,6 +1248,41 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
         });
       }
     }
+  }
+
+  Future<void> _showAddLinkDialog(Site site) async {
+    final style = _styles[site]!;
+    final savedLink = await showDialog<PlatformLink>(
+      context: context,
+      builder: (_) => _AddLinkDialog(
+        restaurantId: widget.restaurantId,
+        site: site,
+        platformName: style.name,
+        offerService: _offerService,
+      ),
+    );
+    if (savedLink == null || !mounted) return;
+    setState(() {
+      final key = style.schemeKey;
+      _webVenueStates.remove(key);
+      _webVerifiedAt.remove(key);
+      _timedOutVerifierKeys.remove(key);
+      _verifierRetryNonces[key] = (_verifierRetryNonces[key] ?? 0) + 1;
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            'Saved ${style.name} link — refreshing offers...',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: const Color(0xFF0D8F4F),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    unawaited(_fetchQuotes(forceRefresh: true));
   }
 
   Future<void> _launchPlatformFlow(
@@ -2025,6 +2080,8 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       );
     }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentGreen = isDark ? const Color(0xFF4ADE80) : const Color(0xFF0D8F4F);
     final validQuotes = _quotes.where((q) => q.quote != null).toList();
     final failedQuotes = _quotes.where((q) => q.quote == null).toList();
     final pendingVerify = _verifierUrls.keys
@@ -2114,40 +2171,108 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               ),
             ),
           ],
+          _buildFreshnessBar(validQuotes),
           _buildWinnerBanner(validQuotes.first),
           const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: () {
-              final curBill = double.tryParse(_billController.text) ?? validQuotes.first.quote!.bill;
-              final saved = _savedSnapshotKeys.contains(_currentSnapshotKey(curBill));
-              return OutlinedButton.icon(
-                onPressed: _saveCurrentComparison,
-                icon: Icon(
-                  saved ? Icons.bookmark_added_rounded : Icons.bookmark_add_outlined,
-                  size: 16,
-                  color: const Color(0xFF0D8F4F),
-                ),
-                label: Text(
-                  saved ? 'Saved to History' : 'Save Comparison',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF0D8F4F),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Pay Now'),
+                    selected: _sortMode == _QuoteSortMode.payNow,
+                    onSelected: (_) {
+                      if (_sortMode == _QuoteSortMode.payNow) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _sortMode = _QuoteSortMode.payNow;
+                        _recomputeEffectiveQuotes();
+                      });
+                    },
+                    selectedColor: const Color(0xFF0D8F4F).withValues(alpha: isDark ? 0.30 : 0.16),
+                    checkmarkColor: accentGreen,
+                    side: _sortMode == _QuoteSortMode.payNow
+                        ? BorderSide(color: accentGreen.withValues(alpha: 0.65))
+                        : null,
+                    visualDensity: VisualDensity.compact,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _sortMode == _QuoteSortMode.payNow ? accentGreen : null,
+                    ),
                   ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  side: BorderSide(color: const Color(0xFF0D8F4F).withValues(alpha: 0.45)),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                ),
-              );
-            }(),
+                  const SizedBox(width: 6),
+                  ChoiceChip(
+                    label: const Text('Effective'),
+                    selected: _sortMode == _QuoteSortMode.effective,
+                    onSelected: (_) {
+                      if (_sortMode == _QuoteSortMode.effective) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _sortMode = _QuoteSortMode.effective;
+                        _recomputeEffectiveQuotes();
+                      });
+                    },
+                    selectedColor: const Color(0xFF0D8F4F).withValues(alpha: isDark ? 0.30 : 0.16),
+                    checkmarkColor: accentGreen,
+                    side: _sortMode == _QuoteSortMode.effective
+                        ? BorderSide(color: accentGreen.withValues(alpha: 0.65))
+                        : null,
+                    visualDensity: VisualDensity.compact,
+                    labelStyle: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _sortMode == _QuoteSortMode.effective ? accentGreen : null,
+                    ),
+                  ),
+                ],
+              ),
+              () {
+                final curBill = double.tryParse(_billController.text) ?? validQuotes.first.quote!.bill;
+                final saved = _savedSnapshotKeys.contains(_currentSnapshotKey(curBill));
+                return OutlinedButton.icon(
+                  onPressed: _saveCurrentComparison,
+                  icon: Icon(
+                    saved ? Icons.bookmark_added_rounded : Icons.bookmark_add_outlined,
+                    size: 16,
+                    color: accentGreen,
+                  ),
+                  label: Text(
+                    saved ? 'Saved to History' : 'Save Comparison',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: accentGreen,
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    side: BorderSide(color: accentGreen.withValues(alpha: 0.55)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                );
+              }(),
+            ],
           ),
+          if (_sortMode == _QuoteSortMode.effective)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Ranked by effective cost (Pay Now minus cashback & points)',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ),
           if (validQuotes.length > 1) ...[
             const SizedBox(height: 10),
             Text(
-              'Other Platforms (Cheapest First)',
+              _sortMode == _QuoteSortMode.effective
+                  ? 'Other Platforms (Best Effective First)'
+                  : 'Other Platforms (Cheapest First)',
               style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
@@ -2189,16 +2314,32 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             style: Theme.of(context).textTheme.labelSmall?.copyWith(color: Colors.grey),
           ),
           const SizedBox(height: 4),
-          ...failedQuotes.map(
-            (q) => Card(
+          ...failedQuotes.map((q) {
+            final site = _siteFromQuoteResult(q);
+            return Card(
               margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
                 dense: true,
                 leading: const Icon(Icons.block, color: Colors.grey, size: 18),
                 title: Text(q.why, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                trailing: site == null
+                    ? null
+                    : TextButton.icon(
+                        onPressed: () => _showAddLinkDialog(site),
+                        icon: const Icon(Icons.add_link_rounded, size: 15),
+                        label: const Text(
+                          'Add / Fix link',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                        ),
+                        style: TextButton.styleFrom(
+                          foregroundColor: accentGreen,
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                      ),
               ),
-            ),
-          ),
+            );
+          }),
         ],
       ],
     );
@@ -2376,7 +2517,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
               ? 'Preview Magicpin Pro (saves ~₹$extraMagic extra vs ₹$availPts pts cap)'
               : 'Preview Magicpin Pro (full MagicPay % available on this bill)');
     } else {
-      final isPrimeEligible = q.offer.primeEligible || q.offer.percent > 0;
+      final isPrimeEligible = q.offer.primeEligible;
       final guaranteed25 = isPrimeEligible ? math.min(1000.0, q.eligibleBill * 0.25) : 0.0;
       final extraPrimeSavings = math.max(0.0, guaranteed25 - q.flatDisc).round();
       if (!isPrimeEligible) {
@@ -2484,10 +2625,103 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
     );
   }
 
+  Widget _buildFreshnessBar(List<QuoteResult> validQuotes) {
+    final checkedAt = _lastCheckedAt;
+    if (checkedAt == null) return const SizedBox.shrink();
+    var liveCount = 0;
+    var cachedCount = 0;
+    var estCount = 0;
+    for (final r in validQuotes) {
+      final q = r.quote;
+      if (q == null) continue;
+      final web = _webVenueStates[_styles[q.site]!.schemeKey];
+      final appOnly = _mode == Mode.walkin && web?.paymentPageUnavailable == true;
+      if (appOnly || q.isEstimated) {
+        estCount++;
+      } else if (_isQuoteFromCache(q)) {
+        cachedCount++;
+      } else {
+        liveCount++;
+      }
+    }
+    final parts = <String>[
+      if (liveCount > 0) '$liveCount live',
+      if (cachedCount > 0) '$cachedCount cached',
+      if (estCount > 0) '$estCount est.',
+    ];
+    final timeStr = DateFormat('h:mm a').format(checkedAt);
+    DateTime? oldestCached;
+    for (final r in validQuotes) {
+      final q = r.quote;
+      if (q == null || !_isQuoteFromCache(q)) continue;
+      final at = _siteFetchedAt[q.site];
+      if (at != null && (oldestCached == null || at.isBefore(oldestCached))) {
+        oldestCached = at;
+      }
+    }
+    final summary = [
+      'Checked $timeStr',
+      if (parts.isNotEmpty) parts.join(', '),
+      if (oldestCached != null) 'cache from ${DateFormat('h:mm a').format(oldestCached)}',
+    ].join(' • ');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentGreen = isDark ? const Color(0xFF4ADE80) : const Color(0xFF0D8F4F);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          const Icon(Icons.schedule_rounded, size: 13, color: Colors.grey),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(
+              summary,
+              style: const TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.w500),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          InkWell(
+            onTap: _isLoading ? null : () => _fetchQuotes(forceRefresh: true),
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.refresh_rounded, size: 13, color: accentGreen),
+                  const SizedBox(width: 3),
+                  Text(
+                    'Refresh',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: accentGreen,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _isQuoteFromCache(Quote q) {
+    final key = _styles[q.site]!.schemeKey;
+    final web = _webVenueStates[key];
+    if (_mode == Mode.walkin && web?.paymentPageUnavailable == true) return false;
+    if (web?.loaded == true || _webVerifiedAt.containsKey(key)) return false;
+    if (q.isEstimated) return false;
+    return _cachedSites.contains(q.site);
+  }
+
   Widget _buildWinnerBanner(QuoteResult winner) {
     final q = winner.quote!;
     final style = _styles[q.site]!;
-    final savings = q.bill - q.payNow;
+    final isEffective = _sortMode == _QuoteSortMode.effective;
+    final hasLater = (q.earnLater + q.cashbackLater) > 0;
+    final headlinePrice = isEffective ? q.effectiveCost : q.payNow;
+    final savings = q.bill - headlinePrice;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Container(
@@ -2549,7 +2783,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '₹${q.payNow.round()}',
+                '₹${headlinePrice.round()}',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 34,
@@ -2557,18 +2791,23 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Text(
-                  q.fee > 0 ? 'you pay (incl. ₹${q.fee.round()} fee)' : 'you pay',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: 13,
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    isEffective && hasLater
+                        ? 'effective (₹${q.payNow.round()} pay now)'
+                        : (q.fee > 0 ? 'you pay (incl. ₹${q.fee.round()} fee)' : 'you pay'),
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.85),
+                      fontSize: 13,
+                    ),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ),
-              const Spacer(),
-              if (savings > 0)
+              if (savings > 0) ...[
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
@@ -2584,6 +2823,7 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 10),
@@ -2624,6 +2864,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
   Widget _buildQuoteCard(Quote q, {required int rank}) {
     final style = _styles[q.site]!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isEffective = _sortMode == _QuoteSortMode.effective;
+    final hasLater = (q.earnLater + q.cashbackLater) > 0;
+    final isCached = _isQuoteFromCache(q);
     final savings = q.bill - q.payNow;
 
     return Card(
@@ -2664,7 +2907,9 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                         decoration: BoxDecoration(
                           color: q.isEstimated
                               ? Colors.amber.withValues(alpha: 0.16)
-                              : const Color(0xFF0D8F4F).withValues(alpha: 0.14),
+                              : (isCached
+                                  ? Colors.blue.withValues(alpha: 0.14)
+                                  : const Color(0xFF0D8F4F).withValues(alpha: 0.14)),
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
@@ -2672,20 +2917,32 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                           style: TextStyle(
                             fontSize: 9,
                             fontWeight: FontWeight.w800,
-                            color: q.isEstimated ? Colors.orange.shade700 : const Color(0xFF0D8F4F),
+                            color: q.isEstimated
+                                ? Colors.orange.shade700
+                                : (isCached ? Colors.blue.shade700 : const Color(0xFF0D8F4F)),
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                Text(
-                  '₹${q.payNow.round()}',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : Colors.black87,
-                  ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '₹${(isEffective ? q.effectiveCost : q.payNow).round()}',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: isDark ? Colors.white : Colors.black87,
+                      ),
+                    ),
+                    if (isEffective && hasLater)
+                      Text(
+                        'eff. (₹${q.payNow.round()} now)',
+                        style: const TextStyle(fontSize: 9.5, color: Colors.grey),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -2704,6 +2961,31 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
                 ),
               ],
             ),
+            if (hasLater)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Effective (incl. cashback & pts)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isEffective ? const Color(0xFF0D8F4F) : Colors.grey,
+                        fontWeight: isEffective ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      '₹${q.effectiveCost.round()}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: isEffective ? const Color(0xFF0D8F4F) : Colors.grey,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (_webVenueStates[_styles[q.site]!.schemeKey]?.paymentPageUnavailable == true &&
                 _mode == Mode.walkin)
               Padding(
@@ -2859,12 +3141,18 @@ class _LiveCompareScreenState extends State<LiveCompareScreen> {
       return winnerCard ? 'EST. (APP-ONLY)' : 'APP-ONLY EST';
     }
     if (web?.retrievedFromPaymentPage == true) {
-      return winnerCard ? '✓ PAYMENT PAGE' : '✓ PAYMENT PAGE';
+      return '✓ PAYMENT PAGE';
     }
     if (q.isEstimated) {
       return winnerCard ? '🏆 #1 BEST (EST)' : 'ESTIMATED';
     }
-    return winnerCard ? '🏆 #1 CHEAPEST' : 'LIVE';
+    if (_isQuoteFromCache(q)) {
+      return winnerCard ? '🏆 #1 (CACHED)' : 'CACHED';
+    }
+    if (winnerCard) {
+      return _sortMode == _QuoteSortMode.effective ? '🏆 #1 EFFECTIVE' : '🏆 #1 CHEAPEST';
+    }
+    return 'LIVE';
   }
 
   String _earnLabel(Quote q) {
@@ -2931,4 +3219,121 @@ class _SiteStyle {
     required this.icon,
     required this.schemeKey,
   });
+}
+
+class _AddLinkDialog extends StatefulWidget {
+  final String restaurantId;
+  final Site site;
+  final String platformName;
+  final OfferService offerService;
+
+  const _AddLinkDialog({
+    required this.restaurantId,
+    required this.site,
+    required this.platformName,
+    required this.offerService,
+  });
+
+  @override
+  State<_AddLinkDialog> createState() => _AddLinkDialogState();
+}
+
+class _AddLinkDialogState extends State<_AddLinkDialog> {
+  final TextEditingController _controller = TextEditingController();
+  String? _errorText;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final text = _controller.text.trim();
+    final parsed = parseLink(text);
+    if (parsed == null) {
+      setState(() => _errorText = 'Paste a valid restaurant link or app share text.');
+      return;
+    }
+    if (parsed.site != widget.site) {
+      setState(
+        () => _errorText = 'That link is for ${parsed.site.label}, not ${widget.platformName}.',
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    final saved = await widget.offerService.addLinkFromText(widget.restaurantId, text);
+    if (!mounted) return;
+    if (saved == null) {
+      setState(() {
+        _saving = false;
+        _errorText = 'Could not save this link. Check the URL and try again.';
+      });
+      return;
+    }
+    Navigator.pop(context, saved);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sampleHost = switch (widget.site) {
+      Site.swiggy => 'swiggy.com/restaurants/...',
+      Site.district => 'district.in/dining/...',
+      Site.eazydiner => 'eazydiner.com/...',
+      Site.magicpin => 'magicpin.in/...',
+    };
+    return AlertDialog(
+      title: Text('Add / Fix ${widget.platformName} link'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Paste the ${widget.platformName} restaurant URL or app share text to check live offers here.',
+              style: const TextStyle(fontSize: 12.5, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              maxLines: 2,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                hintText: 'https://$sampleHost',
+                errorText: _errorText,
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF4ADE80)
+                : const Color(0xFF0D8F4F),
+          ),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _submit,
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF0D8F4F),
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Save & Compare'),
+        ),
+      ],
+    );
+  }
 }

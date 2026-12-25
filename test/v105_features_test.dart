@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:pricebite/core/extractors.dart';
 import 'package:pricebite/core/fee_config.dart';
+import 'package:pricebite/core/fetcher.dart';
 import 'package:pricebite/core/http_client.dart';
 import 'package:pricebite/core/linking.dart';
 import 'package:pricebite/core/models.dart';
@@ -1999,6 +2002,199 @@ void main() {
         ],
       });
       expect(rel?.sha256, equals(validHex));
+    });
+
+    test('Batch 3: OfferRepo.lastCachedAt, loadWithMeta cache hit/force refresh & effectiveCost ranking', () async {
+      var hits = 0;
+      final swiggyNextData = jsonEncode({
+        'props': {
+          'pageProps': {
+            'widgetResponse': {
+              'cards': [
+                {
+                  'card': {
+                    'card': {
+                      '@type': 'type.googleapis.com/EntityInfoWithMasthead',
+                      'info': {'name': 'Cache Test Bistro'},
+                    },
+                  },
+                },
+                {
+                  'card': {
+                    'card': {
+                      '@type': 'type.googleapis.com/DealAndOfferInfo',
+                      'dayWiseOfferInfo': [
+                        {
+                          'tabsOfferInfo': {
+                            'offersTab': [
+                              {
+                                'tabInfo': {'id': 'WALKIN'},
+                                'tabOffers': {
+                                  'offers': [
+                                    {'isAvailable': true, 'title': 'Flat 20% OFF', 'description': 'Valid Mon-Sun'},
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      });
+      final html = '<html><body><script id="__NEXT_DATA__" type="application/json">$swiggyNextData</script>${' ' * 21000}</body></html>';
+      final client = MockClient((_) async {
+        hits++;
+        return http.Response(html, 200);
+      });
+      final repo = OfferRepo(client);
+      const link = PlatformLink(Site.swiggy, 'https://www.swiggy.com/restaurants/cache-test-123', '123');
+      final day = DateTime(2026, 12, 25);
+
+      expect(repo.lastCachedAt(link, now: day), isNull);
+      final first = await repo.loadWithMeta(link, now: day);
+      expect(first.fromCache, isFalse);
+      expect(hits, equals(1));
+      expect(repo.lastCachedAt(link, now: day), equals(first.fetchedAt));
+      expect(
+        repo.lastCachedAt(link, now: day, clockNow: first.fetchedAt.add(const Duration(minutes: 11))),
+        isNull,
+      );
+
+      final second = await repo.loadWithMeta(link, now: day);
+      expect(second.fromCache, isTrue);
+      expect(second.fetchedAt, equals(first.fetchedAt));
+      expect(hits, equals(1));
+
+      final forced = await repo.loadWithMeta(link, force: true, now: day);
+      expect(forced.fromCache, isFalse);
+      expect(hits, equals(2));
+
+      // Effective cost ranking flips winner when deferred cashback/points outweigh payNow gap
+      const offer = Offer(site: Site.swiggy, mode: Mode.walkin, title: '20% OFF', percent: 20);
+      final lowerPayNow = const Quote(
+        site: Site.magicpin,
+        mode: Mode.walkin,
+        bill: 1500,
+        offer: offer,
+        flatDisc: 500,
+        credit: 0,
+        fee: 5,
+        payNow: 1005,
+      );
+      final lowerEffective = const Quote(
+        site: Site.swiggy,
+        mode: Mode.walkin,
+        bill: 1500,
+        offer: offer,
+        flatDisc: 470,
+        credit: 0,
+        fee: 25,
+        payNow: 1055,
+        earnLater: 120,
+      );
+      final byPayNow = [lowerEffective, lowerPayNow]..sort((a, b) => a.payNow.compareTo(b.payNow));
+      final byEffective = [lowerPayNow, lowerEffective]
+        ..sort((a, b) => a.effectiveCost.compareTo(b.effectiveCost));
+      expect(byPayNow.first.site, equals(Site.magicpin));
+      expect(byEffective.first.site, equals(Site.swiggy));
+      expect(lowerEffective.effectiveCost, equals(935));
+    });
+
+    testWidgets('Batch 3: LiveCompareScreen shows sort toggle, freshness bar, and Add/Fix link validation', (tester) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.625;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      SharedPreferences.setMockInitialValues({
+        'custom_restaurant_offers_v2_batch3_cmp': jsonEncode({
+          'magicpin_walkin': 25.0,
+          'swiggy_walkin': 20.0,
+        }),
+        'custom_restaurant_offers_ts_v1_batch3_cmp': jsonEncode({
+          'magicpin_walkin': nowMs,
+          'swiggy_walkin': nowMs,
+        }),
+        'user_settings_v1': jsonEncode({
+          'hasSwiggyOne': true,
+          'hasEazyDinerPrime': false,
+          'hasMagicPro': false,
+          'cards': <String>[],
+          'wallets': <String>[],
+          'paymentMode': 'upi',
+          'redeemPct': 100.0,
+        }),
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: LiveCompareScreen(
+            restaurantId: 'batch3_cmp',
+            restaurantName: 'Batch3 Bistro',
+            restaurantLat: 28.6315,
+            restaurantLng: 77.2167,
+            initialBill: 1500,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle(const Duration(milliseconds: 200));
+
+      // Freshness bar + Pay Now / Effective sort chips
+      expect(find.textContaining('Checked '), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Pay Now'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Effective'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Effective'));
+      await tester.pump();
+      expect(
+        find.text('Ranked by effective cost (Pay Now minus cashback & points)'),
+        findsOneWidget,
+      );
+      expect(find.text('Other Platforms (Best Effective First)'), findsOneWidget);
+
+      // Unavailable rows expose inline Add / Fix link dialog with site validation
+      final listScrollable = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down),
+      );
+      final unavailHeader = find.text('Unavailable / No Offer');
+      await tester.scrollUntilVisible(
+        unavailHeader,
+        300,
+        scrollable: listScrollable.first,
+      );
+      await tester.pumpAndSettle();
+      final addFixFinder = find.text('Add / Fix link');
+      expect(addFixFinder, findsWidgets);
+      await tester.ensureVisible(addFixFinder.first);
+      await tester.tap(addFixFinder.first);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AlertDialog, 'Save & Compare'), findsOneWidget);
+      expect(find.text('Add / Fix EazyDiner link'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField).last, 'not a url');
+      await tester.tap(find.text('Save & Compare'));
+      await tester.pump();
+      expect(find.text('Paste a valid restaurant link or app share text.'), findsOneWidget);
+
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://www.district.in/dining/ncr/sample-venue-123',
+      );
+      await tester.tap(find.text('Save & Compare'));
+      await tester.pump();
+      expect(find.text('That link is for District, not EazyDiner.'), findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
     });
   });
 }
